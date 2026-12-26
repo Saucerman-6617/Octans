@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe"><b>Download (v2.1.29)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe"><b>Download (v2.1.30)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe"><img alt="Download v2.1.29" src="https://img.shields.io/badge/download-v2.1.29-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe"><img alt="Download v2.1.30" src="https://img.shields.io/badge/download-v2.1.30-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -59,16 +59,16 @@
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.29.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.30.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.29.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.29.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.30.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.30.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
 > After upgrading, you may need to pin some ATK mice to the taskbar or tray again and reapply their custom names.
 
-Installer **2.64 MiB** (2,763,195 bytes) · App **1,010 KiB** · CLI **391 KiB**.
+Installer **2.64 MiB** (2,765,101 bytes) · App **1,012 KiB** · CLI **392.5 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
@@ -124,7 +124,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**1,010 KiB**, and the standalone CLI `octans-cli.exe` is ~**391 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**1,012 KiB**, and the standalone CLI `octans-cli.exe` is ~**392.5 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -138,7 +138,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, list-rules, re
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (12408 checks)
+tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (12860 checks)
 ```
 
 ### Build from Source
@@ -146,10 +146,10 @@ tests/      Unit tests covering protocol parsing, scan replay, table lookup, ded
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 12408 checks, and build build\Octans.exe
+# Build CLI, run all 12860 checks, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.29.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.30.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo

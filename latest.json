@@ -1,9 +1,9 @@
 {
-  "version": "2.1.29",
-  "notes": "Octans v2.1.29 新增贱驴 RSR5S、雷蛇黑寡妇 V3 迷你无线版和影鲛终极版、迈从 G87 部分批次和 G98 V2、弱水时砂 BudsFeel MK2 及致动终极传奇（仅有线）的电量读取。改善部分耳机、鼠标与键盘的读取和休眠表现，修复飞智 BS2 Pro 散热器误识别，新增规则查看和重载命令。部分型号待真机复测。",
-  "sha256": "388D63B429AF86C36ECA8047F7451C0877E620CC6BE68D3044D8504C93455436",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.29/Octans-Setup-v2.1.29.exe",
+  "version": "2.1.30",
+  "notes": "Octans v2.1.30 修复迈从 G87 在未运行官方驱动且无主动上报时读不到电量的问题（保留被动监听与休眠保护），并补充 VGN 猎鹰 3 Extreme+ 官方接收器接口及双模合并支持。部分批次待真机复测。",
+  "sha256": "F2A4736A82808B3D7F23B9467BFB736362EFD645862700DB623FCAC419F6BDC8",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
