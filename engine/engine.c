@@ -646,6 +646,24 @@ static octans_input_session_t *find_persistent_session(octans_engine_t *eng,
     return session;
 }
 
+/* M HUB 3.21.37 selects FF04 for 41E4:2001. Keep the command
+ * collection out of generic probes. Only one unambiguous sibling
+ * can supply responses to the FF02 event session. */
+static octans_input_session_t *g87_control(octans_engine_t *eng, const octans_hid_info_t *event) {
+    if (!event->group_key[0]) return NULL;
+    const octans_hid_info_t *match = NULL;
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *h = eng->ifaces + i;
+        if (eng->keyboard_policy[i] != FA09_SKIP || h->vid != event->vid || h->pid != event->pid ||
+            h->usage_page != 0xFF04 || h->input_len != 20 || h->output_len != 20 || h->feature_len ||
+            h->is_bluetooth || h->is_system_exclusive || h->open_error || !h->path[0] ||
+            strcmp(h->group_key, event->group_key) || !wcscmp(h->path, event->path)) continue;
+        if (match) return NULL;
+        match = h;
+    }
+    return match ? find_persistent_session(eng, match->path) : NULL;
+}
+
 /* Keep a read-only handle so infrequent A83 Air / VT7 V2 events survive the gap
  * between polls. No background thread, writes or shorter poll interval. */
 static int poll_rapoo_events(octans_engine_t *eng, const proto_entry_t *entry,
@@ -1571,10 +1589,26 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     if (is_w8k)
                         ok = octans_proto_poll_bytech_w8k(&g_protocols[p], info, &slot->dev,
                             &slot->latest, &slot->initialized, manual);
-                    else
+                    else {
+                        octans_input_session_t *aux = eng->keyboard_policy[i] == FA09_G87
+                            ? g87_control(eng, info) : NULL;
+                        octans_g87_control_t control = {0};
+                        if (aux) {
+                            control.dev = &aux->dev;
+                            control.path = aux->path;
+                            /* A receiver may boot asleep, before its first battery sample.
+                             * The event loop must see a wake before it can send anything. */
+                            int waiting_for_wake = !slot->latest.valid &&
+                                slot->latest.power_state == OCTANS_PWR_SLEEPING;
+                            control.allow_query = !eng->incomplete && modes[i] != QUERY_PASSIVE &&
+                                                  (!aux->initialized || manual || waiting_for_wake);
+                        }
                         ok = octans_proto_poll_by_fa09(&g_protocols[p], info, &slot->dev,
                             &slot->latest, &slot->initialized, manual, listen_only,
-                            eng->keyboard_policy[i] == FA09_G98V2);
+                            eng->keyboard_policy[i] == FA09_G98V2, aux ? &control : NULL);
+                        if (aux && control.allow_query && slot->dev.can_read)
+                            aux->initialized = 1;
+                    }
                     /* A silent keyboard must not keep an old charging indication indefinitely. */
                     if (ok && listen_only && slot->latest.cached_reading) {
                         /* These receivers report changes, not heartbeats. Keep the

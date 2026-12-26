@@ -33,7 +33,8 @@ static octans_hid_info_t devices[] = {
 static int mouse, first, second, cached, paused, partial, topology_changed, enumerations;
 static size_t present = ARRAYSIZE(devices);
 static int g435_level;
-static int by_query, by_writes, by_reply;
+static int by_query, by_writes, by_reply, g87_aux;
+static int g87_answer, g87_denied, g87_writer_opens, g87_writer_closes, g87_pending_event;
 static uint8_t by_event, by_value, by_flags;
 static int rose_online, rose_success, rose_queries;
 static octans_engine_t *invalidate;
@@ -153,8 +154,25 @@ int __wrap_octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *b, size
 
 int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
     memset(dev, 0, sizeof(*dev));
+    if (by_query == 2 && !wcscmp(path,L"g87-ff04")) {
+        CHECK(wr != rd);
+        if (wr) {
+            if (g87_denied) return -1;
+            ++g87_writer_opens;
+            dev->can_write=1;
+            dev->last_error=88;
+            dev->input_len=dev->output_len=20;
+            return 0;
+        }
+        CHECK(rd && !wr);
+        dev->can_read=1;
+        dev->input_len=dev->output_len=20;
+        dev->last_error=87;
+        ++opens;
+        return 0;
+    }
     if (by_query && !wcscmp(path,L"hid#dev#one&0001#x")) {
-        CHECK(rd && (wr || by_query==2));
+        CHECK(rd && wr==(by_query==1));
         dev->can_read=1; dev->can_write=wr;
         dev->input_len=dev->output_len=20;
         ++opens;
@@ -186,7 +204,7 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
         return 0;
     }
     CHECK(wr && rd && (!wcscmp(path, L"vendor") || !wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose") ||
-          !wcscmp(path,L"hid#dev&mi_01&col01#x") || !wcscmp(path, L"shared")));
+          !wcscmp(path,L"hid#dev&mi_01&col01#x") || !wcscmp(path,L"hid#cable&mi_01&col01#x") || !wcscmp(path, L"shared")));
     *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
                               .output_len=devices[i].output_len};
     ++opens;
@@ -197,6 +215,7 @@ void __wrap_octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count) 
     ++queues;
 }
 void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
+    if (by_query==2 && dev->last_error==88) ++g87_writer_closes;
     if (dev->can_read) ++closes;
     memset(dev, 0, sizeof(*dev));
 }
@@ -282,6 +301,20 @@ int __wrap_octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *b, 
     return scenario == ROSE_CONTROL_OK ? 0 : -1;
 }
 int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (by_query==2) {
+        const uint8_t expected[20]={0x13,0x4A,1,[19]=0x5E};
+        CHECK(dev->last_error==88 && dev->can_write && !dev->can_read);
+        CHECK(len==20 && !memcmp(b,expected,20));
+        ++by_writes;
+        if (g87_answer<0) return -1;
+        g87_aux=g87_answer;
+        if (g87_pending_event) {
+            by_event=(uint8_t)g87_pending_event;
+            by_value=by_event==2 ? 0 : 97;
+            by_flags=0;
+        }
+        return 0;
+    }
     if (by_query) {
         CHECK(by_query==1 && dev->can_write && len==20 && b[0]==19 &&
               b[1]==(by_writes ? 74 : 5) && b[19]==(by_writes ? 94 : 25));
@@ -323,6 +356,17 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
     if (by_query) {
+        if (dev->last_error==87) {
+            CHECK(cap>=20 && !dev->can_write && ms>=1 && ms<=500);
+            int sample=g87_aux;
+            g87_aux=0;
+            if (sample<=0) return sample;
+            uint8_t reply[20]={19,74,1,0,2,(uint8_t)sample,1};
+            for (int j=0;j<19;++j) reply[19]+=reply[j];
+            if (sample==77) ++reply[19];
+            memcpy(b,reply,20);
+            return sample==78 ? 19 : 20;
+        }
         if (!by_reply && !by_event) return 0;
         CHECK(cap>=20 && ms<=500);
         uint8_t msg[20]={19,(uint8_t)by_reply,1,0,2,94};
@@ -421,9 +465,9 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
         CHECK(cap>=64);
         if (vendor_silent) return 0;
         const uint8_t cable[64]={0xA1,0x50,2,3,13,2,4,0x25,0xBC,0x44,3,3,2,6,4,1,0,0x37};
-        const uint8_t falcon[64]={0xA1,2,command,command==0x25 ? 95 : 1};
-        memcpy(b,devices[0].vid==0x369B ? cable : falcon,64);
-        return 64;
+        const uint8_t falcon[64]={dev->input_len==33 ? 0xA0 : 0xA1,2,command,command==0x25 ? 95 : 1};
+        memcpy(b,devices[0].vid==0x369B ? cable : falcon,dev->input_len);
+        return dev->input_len;
     }
     if (devices[0].vid == 0x32C2) {
         CHECK(cap >= 32);
@@ -1500,6 +1544,144 @@ static void test_mchose_silent_keyboard(int g98) {
     by_query=replay=0;
 }
 
+static void test_g87_composite(void) {
+    const octans_hid_info_t event={.vid=0x41E4,.pid=0x2001,.interface_num=1,
+        .usage_page=0xFF02,.usage=2,.input_len=20,.output_len=20,
+        .path=L"hid#dev#one&0001#x",.group_key="g87"};
+    for (int first=0;first<2;++first) {
+        devices[first]=event;
+        devices[1-first]=event;
+        devices[1-first].usage_page=0xFF04;
+        wcscpy(devices[1-first].path,L"g87-ff04");
+        present=by_query=2;
+        replay=1;
+        by_writes=by_event=by_reply=opens=closes=0;
+        octans_engine_t *eng=octans_engine_create(NULL);
+        octans_device_view_t v[2];
+        const proto_entry_t *active=NULL;
+        for (size_t j=0;j<g_protocols_count;++j)
+            if (octans_proto_matches_iface(g_protocols+j,devices+1-first) &&
+                g_protocols[j].variant==VAR_KB_MCHOSE_BY) active=g_protocols+j;
+        octans_proto_reading_t out;
+        CHECK(active && !octans_proto_query_iface_ex(active,devices+1-first,devices,2,1,0,&out) && !opens);
+        /* Silence, bad checksum, truncated reply and impossible percentage. */
+        int invalid[]={0,77,78,101};
+        for (int k=0;k<4;++k) {
+            g87_aux=invalid[k];
+            CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,v,2));
+        }
+        CHECK(by_writes==1); /* Silent initial poll only, never a periodic retry. */
+        g87_aux=96;
+        CHECK(!octans_engine_poll_background(eng,1));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==96 &&
+              v->power_state==OCTANS_PWR_DISCHARGING && !v->query_selectable);
+        by_reply=0x4A;
+        CHECK(!octans_engine_poll(eng,1));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==94);
+        g87_aux=93;
+        by_event=5; by_value=97; by_flags=1;
+        CHECK(!octans_engine_poll_background(eng,1));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==97);
+        by_event=2; by_value=0; by_flags=0;
+        CHECK(!octans_engine_poll_background(eng,1));
+        g87_aux=96;
+        CHECK(!octans_engine_poll(eng,1));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->power_state==OCTANS_PWR_SLEEPING &&
+              v->battery_percent==97 && opens==2);
+        by_event=2; by_value=1; g87_aux=-1;
+        CHECK(!octans_engine_poll_background(eng,1));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==97 &&
+              v->power_state==OCTANS_PWR_DISCHARGING && closes==1);
+        present=0;
+        CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,v,2));
+        CHECK(opens==closes && by_writes==1);
+        present=2;
+        devices[1-first].is_system_exclusive=1;
+        CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,v,2));
+        CHECK(opens==3 && by_writes==1);
+        octans_engine_destroy(eng);
+        CHECK(opens==closes);
+        devices[1-first].is_system_exclusive=0;
+        eng=octans_engine_create(NULL);
+        by_writes=0;
+        g87_answer=96;
+        /* No push events: FF04 produces nothing until it sees getBattery. */
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==1);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==96);
+        for (int k=0;k<5;++k)
+            CHECK(!octans_engine_poll_background(eng,1) && by_writes==1);
+        g87_answer=92;
+        CHECK(!octans_engine_poll(eng,1) && by_writes==2);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==92);
+        g87_pending_event=5;
+        CHECK(!octans_engine_poll(eng,1) && by_writes==3);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==97);
+        g87_pending_event=2;
+        CHECK(!octans_engine_poll(eng,1) && by_writes==4);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->power_state==OCTANS_PWR_SLEEPING);
+        g87_pending_event=0;
+        CHECK(!octans_engine_poll(eng,1) && by_writes==4);
+        present=0;
+        CHECK(!octans_engine_poll_background(eng,1) && !octans_engine_get_devices(eng,v,2));
+        present=2;
+        g87_answer=88;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==5);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==88);
+        octans_engine_destroy(eng);
+
+        /* No percentage before sleep. Do not query until an actual wake. */
+        eng=octans_engine_create(NULL);
+        by_event=2; by_value=0;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==5);
+        CHECK(!octans_engine_poll(eng,1) && by_writes==5);
+        by_event=2; by_value=1;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==6);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==88);
+        octans_engine_destroy(eng);
+
+        eng=octans_engine_create(NULL);
+        g87_denied=1;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==6);
+        CHECK(!octans_engine_get_devices(eng,v,2));
+        g87_denied=0; g87_answer=-1;
+        CHECK(!octans_engine_poll(eng,1) && by_writes==7);
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==7);
+        by_event=5; by_value=91; by_flags=1;
+        CHECK(!octans_engine_poll(eng,1) && by_writes==7);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==91);
+        octans_engine_destroy(eng);
+        CHECK(opens==closes && g87_writer_opens==g87_writer_closes);
+        /* No query on partial enumeration or ambiguous FF04 collections. */
+        eng=octans_engine_create(NULL);
+        partial=1;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==7);
+        partial=0;
+        g87_answer=86;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==8);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==86);
+        octans_engine_destroy(eng);
+        devices[2]=devices[1-first];
+        wcscpy(devices[2].path,L"extra-ff04");
+        present=3;
+        eng=octans_engine_create(NULL);
+        CHECK(!octans_engine_poll(eng,1) && by_writes==8);
+        by_event=5; by_value=97; by_flags=1;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==8);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==97);
+        octans_engine_destroy(eng);
+        present=2;
+        eng=octans_engine_create(NULL);
+        /* A queued event on the first poll wins without opening a writer. */
+        by_event=5; by_value=93;
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==8);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==93);
+        CHECK(!octans_engine_poll_background(eng,1) && by_writes==8);
+        octans_engine_destroy(eng);
+        CHECK(opens==closes && g87_writer_opens==g87_writer_closes);
+        g87_answer=by_query=replay=0;
+    }
+}
+
 static void test_gt98(void) {
     octans_hid_info_t h[3] = {
         {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF02,.usage=2,
@@ -1595,22 +1777,22 @@ static void test_gt98(void) {
     for (size_t i=0;i<g_protocols_count;++i)
         if (octans_proto_matches_iface(g_protocols+i,devices)) { entry=g_protocols+i; break; }
     CHECK(entry && entry->variant==VAR_KB_MCHOSE_BY);
-    CHECK(!octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,0));
-    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,0));
+    CHECK(!octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,0,NULL));
+    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,0,NULL));
     CHECK(last.battery_percent==99 && !passive.can_write && opens==1);
     octans_hid_close(&passive);
     CHECK(opens==closes);
     /* Automatic boot queries only this receiver. No background writes,
      * no model re-query on manual refresh, no manual writes in passive mode. */
     by_query=1; by_writes=by_reply=initialized=0;
-    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,0,1,1));
+    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,0,1,1,NULL));
     CHECK(by_writes==2 && last.battery_percent==94 && !wcscmp(last.name,L"MCHOSE G98 V2"));
-    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,0,1,1));
+    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,0,1,1,NULL));
     CHECK(by_writes==2 && last.cached_reading);
-    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,1));
+    CHECK(octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,1,NULL));
     CHECK(by_writes==3 && !last.cached_reading);
     by_query=2;
-    CHECK(!octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,0));
+    CHECK(!octans_proto_poll_by_fa09(entry,devices,&passive,&last,&initialized,1,1,0,NULL));
     CHECK(!passive.can_write && by_writes==3);
     octans_hid_close(&passive);
     CHECK(opens==closes);
@@ -1661,6 +1843,31 @@ static void test_rule_template(void) {
     CHECK(octans_user_rule_matches_iface(&rule,devices));
     rule.tx=TX_OUTPUT_INTR;
     CHECK(!octans_user_rule_query_iface(&rule,devices,10,&reading,NULL,0,NULL) && opens==1);
+    replay=0;
+}
+
+static void test_falcon3_plus(void) {
+    for (int layout=0;layout<3;++layout) {
+        devices[0]=(octans_hid_info_t){.vid=0x391D,.pid=0x1A29,.interface_num=1,
+            .usage_page=0xFFA0,.usage=2,.input_len=layout==2 ? 33 : 64,.output_len=layout ? 33 : 64,
+            .path=L"hid#dev&mi_01&col01#x",.group_key="falcon-plus"};
+        present=replay=1;
+        opens=closes=vendor_writes=vendor_silent=0;
+        octans_engine_t *eng=octans_engine_create(NULL);
+        octans_device_view_t v[2];
+        CHECK(!octans_engine_poll(eng,1) && vendor_writes==2);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->battery_percent==95 &&
+              v->conn==OCTANS_CONN_DONGLE_24G && v->power_state==OCTANS_PWR_CHARGING);
+        devices[1]=devices[0]; devices[1].pid=0x1037;
+        wcscpy(devices[1].path,L"hid#cable&mi_01&col01#x");
+        strcpy(devices[1].group_key,"cable");
+        present=2;
+        CHECK(!octans_engine_poll(eng,1) && vendor_writes==6);
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && v->conn==OCTANS_CONN_DONGLE_24G &&
+              v->power_state==OCTANS_PWR_CHARGING);
+        octans_engine_destroy(eng);
+        CHECK(opens==closes);
+    }
     replay=0;
 }
 
@@ -2238,6 +2445,7 @@ int main(void) {
     test_puck_activity();
     test_windows_battery();
     test_rule_template();
+    test_falcon3_plus();
     test_vendor_routes();
     test_bykc_cache(ini);
     test_hyperx_transport();
@@ -2260,6 +2468,7 @@ int main(void) {
     test_mchose_silent_keyboard(0);
     test_mchose_silent_keyboard(1);
     test_gt98();
+    test_g87_composite();
     test_round_20261225_scan(ini);
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);

@@ -261,12 +261,19 @@ int octans_proto_poll_puck(const proto_entry_t *e, const octans_hid_info_t *info
                            uint64_t *sample_ms, octans_proto_reading_t *out);
 int octans_proto_poll_wob(const proto_entry_t *e, const octans_hid_info_t *info,
                           octans_hid_dev_t *dev, octans_proto_reading_t *out);
+typedef struct {
+    octans_hid_dev_t *dev;
+    const wchar_t *path;
+    int allow_query;
+} octans_g87_control_t;
+
 int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               const octans_hid_info_t *info,
                               octans_hid_dev_t *dev,
                               octans_proto_reading_t *latest,
                               int *initialized,
-                              int manual, int passive, int allow_g98_query);
+                              int manual, int passive, int allow_g98_query,
+                              const octans_g87_control_t *g87_control);
 void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_darmoshark_retry_query(const octans_hid_info_t *info, int error);

@@ -16417,8 +16417,8 @@ static void test_round_20261224_fixes_and_adaptations(void) {
     /* 8. Bilibili official desktop-driver batch: VGN Falcon 3 Extreme, Beitong KP40 series, HECATE 1.2.2 */
     {
         /* VGN Falcon 3 Extreme / Extreme+ (VHUB 4.0.10) */
-        const uint16_t falcons[] = {0x1A2A,0x102E,0x1037};
-        for (int k=0;k<3;k++) {
+        const uint16_t falcons[] = {0x1A2A,0x102E,0x1037,0x1A29};
+        for (int k=0;k<4;k++) {
             octans_hid_info_t mouse = {.vid=0x391D,.pid=falcons[k],.usage_page=0xFFA0,.usage=2,
                 .interface_num=1,.input_len=64,.output_len=64,.path=L"hid#pid&mi_01&col01#test"};
             int hits=0;
@@ -16426,7 +16426,7 @@ static void test_round_20261224_fixes_and_adaptations(void) {
                 if (octans_proto_matches_iface(g_protocols+j,&mouse)) {
                     ++hits;
                     ASSERT_EQ_INT(VAR_INDEP_VGN_LDMS,g_protocols[j].variant);
-                    ASSERT_EQ_INT(k ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G,g_protocols[j].conn);
+                    ASSERT_EQ_INT((k==1 || k==2) ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G,g_protocols[j].conn);
                 }
             ASSERT_EQ_INT(1,hits);
             ASSERT_TRUE(octans_proto_skip_generic_iface(&mouse));
@@ -16448,7 +16448,7 @@ static void test_round_20261224_fixes_and_adaptations(void) {
             uint8_t frame[64]={0xA1,2,0x25,95};
             ASSERT_TRUE(octans_proto_parse_vgn_ldms(frame,64,&v) && v.battery_percent==95);
             frame[0]=0xA0;
-            ASSERT_TRUE(octans_proto_parse_vgn_ldms(frame,33,&v));
+            ASSERT_EQ_INT(k!=3,octans_proto_parse_vgn_ldms(frame,33,&v)); /* MI_00 stays A1 only. */
             frame[0]=0xA2;
             ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame,33,&v));
         }
