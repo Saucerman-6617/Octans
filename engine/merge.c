@@ -775,6 +775,7 @@ static void apply_readings(octans_merge_state_t *m,
         }
 
         if (r->valid) {
+            s->view.source_removed = 0;
             updated_this_tick[idx] = 1;
             best_prio_this_tick[idx] = prio;
             /* Cached activity can keep a card visible but cannot renew its sample. */
@@ -851,6 +852,7 @@ static void apply_readings(octans_merge_state_t *m,
                    !updated_this_tick[idx]) {
             updated_this_tick[idx] = 1;
             best_prio_this_tick[idx] = prio;
+            s->view.source_removed = 0;
             s->view.conn = OCTANS_CONN_DONGLE_24G;
             s->view.pid = r->pid;
             s->view.power_state = OCTANS_PWR_UNKNOWN;

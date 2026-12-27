@@ -31,6 +31,7 @@ enum SettingsHit : int {
     SET_HIT_AUTOSTART,
     SET_HIT_AUTO_UPDATE,
     SET_HIT_DISPLAY_MODE,
+    SET_HIT_AUTO_TASKBAR,
     SET_HIT_HIDE_SLEEPING,
     SET_HIT_TASKBAR_MONITOR,
     SET_HIT_POLL_INTERVAL,
@@ -110,6 +111,8 @@ struct SettingsState {
     float alert_pos = 0;
     float auto_pos = 0.0f;
     float auto_target = 0.0f;
+    float auto_bar_pos = 0, auto_bar_target = 0;
+    D2D1_RECT_F rc_auto_bar = {};
     float sleep_pos = 0;
     D2D1_RECT_F rc_sleep = {};
     float upd_pos = 0.0f;
@@ -181,11 +184,19 @@ static bool UsesNebula(const char *id) {
     return false;
 }
 
+static bool OffersAutoTaskbar(const SettingsState &s) {
+    const auto &st = GetState();
+    return !s.id[0] || (st.auto_taskbar && st.display_mode != DISPLAY_MODE_TRAY_ONLY &&
+                        !IsDevicePinned(st, s.id));
+}
+
 static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float w = (s.id[0] ? DeviceMenuWidth : GlobalSettingsWidth) * s.width_scale;
     s.logical_w = w;
 
-    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? (s.query_mode >= 0 ? 700 : 652) : 940);
+    const bool offer_auto = OffersAutoTaskbar(s);
+    const float full_height = (s.id[0] ? (s.query_mode >= 0 ? 700 : 652) : 940) + (offer_auto ? 38 : 0);
+    const bool compact = max_logical_h > 0 && max_logical_h < full_height;
 
     float header_h = compact ? 38.0f : 46.0f;
     float close_sz = compact ? 24.0f : 28.0f;
@@ -229,8 +240,11 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float option_h = compact ? 26 : 32;
     const float slider = option_h * s.fixed_pos;
     const float mode_end = mode_y + theme_h + 2;
-    const float top = mode_end + (s.id[0] ? 0 : small);
-    s.rc_sleep = s.id[0] ? D2D1_RECT_F{} : MakeRect(19, mode_end + 2, w - 19, top - 2);
+    const float after_auto = mode_end + (offer_auto ? small * s.expanded : 0);
+    s.rc_auto_bar = offer_auto && s.expanded > .98f ? MakeRect(19, mode_end + 2, w - 19, after_auto - 2)
+                                                    : D2D1_RECT_F{};
+    const float top = after_auto + (s.id[0] ? 0 : small);
+    s.rc_sleep = s.id[0] ? D2D1_RECT_F{} : MakeRect(19, after_auto + 2, w - 19, top - 2);
     const float radius_h = option_h * s.background_pos;
     const float digits_h = (small + option_h) * s.numbers_pos;
     const float height = dropdown * 2 + small * 2 + digits_h + slider + 2 * radius_h;
@@ -1432,6 +1446,9 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                              segment_rect(static_cast<float>(i)), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
 
+            if (s.rc_auto_bar.right > 0)
+                draw_switch_row(s.rc_auto_bar, SET_HIT_AUTO_TASKBAR,
+                                Tr(s.id[0] ? STR_AUTO_TASKBAR_DEVICE : STR_AUTO_TASKBAR), nullptr, s.auto_bar_pos);
             if (!s.id[0])
                 draw_switch_row(s.rc_sleep, SET_HIT_HIDE_SLEEPING, Tr(STR_HIDE_SLEEPING_CAPSULES), nullptr, s.sleep_pos);
             if (s.expanded > 0) {
@@ -1637,6 +1654,7 @@ static void StepSettingsAnim(SettingsState &s) {
     PreviewNebulaInk(s.id, s.ink_pos == ink_target ? -1.f : s.ink_pos);
     if (s.id[0]) step_val(s.alert_pos, IsDeviceAlertEnabled(GetState(), s.id) ? 1.f : 0.f, k_fast, .004f);
     step_val(s.auto_pos, s.auto_target, k_fast, 0.004f);
+    step_val(s.auto_bar_pos, s.auto_bar_target, k_fast, 0.004f);
     step_val(s.sleep_pos, GetState().hide_sleeping_capsules ? 1.f : 0.f, k_fast, 0.004f);
     step_val(s.upd_pos, s.upd_target, k_fast, 0.004f);
     step_val(s.mode_pos, static_cast<float>(s.prefs.display_mode), k_seg, 0.002f);
@@ -1711,6 +1729,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
         if (PtInS(s.rc_sleep, dx, dy)) return SET_HIT_HIDE_SLEEPING;
         if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
     }
+    if (PtInS(s.rc_auto_bar, dx, dy)) return SET_HIT_AUTO_TASKBAR;
     if (PtInS(s.rc_mode_track, dx, dy)) return SET_HIT_DISPLAY_MODE;
     if (s.query_mode >= 0 && PtInS(s.rc_query_mode, dx, dy)) return SET_HIT_QUERY_MODE;
     if (PtInS(s.rc_poll_interval, dx, dy)) return SET_HIT_POLL_INTERVAL;
@@ -1765,6 +1784,13 @@ static void ApplySettingsThemeSelection(SettingsState &s, ThemeMode mode) {
         BOOL dark_val = DeviceDark(s.id);
         DwmSetWindowAttribute(s.hwnd, 20, &dark_val, sizeof(dark_val));
     }
+    StartSettingsAnim(s);
+}
+
+static void ToggleAutoTaskbar(SettingsState &s) {
+    if (s.prefs.display_mode == DISPLAY_MODE_TRAY_ONLY || !OffersAutoTaskbar(s)) return;
+    ActionToggleAutoTaskbar(s.id);
+    s.auto_bar_target = AutoTaskbarEnabled(s.id) ? 1.f : 0.f;
     StartSettingsAnim(s);
 }
 
@@ -2099,6 +2125,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     bool on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
                     s->auto_target = on ? 1.0f : 0.0f;
                     StartSettingsAnim(*s);
+                } else if (hz == SET_HIT_AUTO_TASKBAR) {
+                    ToggleAutoTaskbar(*s);
                 } else if (hz == SET_HIT_HIDE_SLEEPING) {
                     ActionToggleSleepingCapsules();
                     StartSettingsAnim(*s);
@@ -2150,6 +2178,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     s->focused_hit = UsesNebula(s->id) ? SET_HIT_NEBULA : SET_HIT_DISPLAY_MODE;
                 } else if (s->focused_hit == SET_HIT_NEBULA) {
                     s->focused_hit = SET_HIT_DISPLAY_MODE;
+                } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && has_mon && OffersAutoTaskbar(*s)) {
+                    s->focused_hit = SET_HIT_AUTO_TASKBAR;
+                } else if (s->focused_hit == SET_HIT_AUTO_TASKBAR) {
+                    s->focused_hit = s->id[0] ? SET_HIT_TASKBAR_MONITOR : SET_HIT_HIDE_SLEEPING;
                 } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && !s->id[0]) {
                     s->focused_hit = SET_HIT_HIDE_SLEEPING;
                 } else if (s->focused_hit == SET_HIT_HIDE_SLEEPING) {
@@ -2224,6 +2256,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (s && (wp == VK_RETURN || wp == VK_SPACE)) {
                 if (s->focused_hit == SET_HIT_ALERT) {
                     ChangeDeviceAlert(*s, SET_HIT_ALERT);
+                    return 0;
+                }
+                if (s->focused_hit == SET_HIT_AUTO_TASKBAR) {
+                    ToggleAutoTaskbar(*s);
                     return 0;
                 }
                 if (s->focused_hit == SET_HIT_HIDE_SLEEPING && !s->id[0]) {
@@ -2352,6 +2388,7 @@ bool ShowSettingsDialog(HWND owner, const char *device_id) {
     s.auto_pos = s.auto_target = auto_on ? 1.0f : 0.0f;
     s.alert_pos = s.id[0] && IsDeviceAlertEnabled(st, s.id) ? 1.f : 0.f;
     s.ink_pos = s.prefs.nebula_white ? 1.f : 0.f;
+    if (OffersAutoTaskbar(s)) s.auto_bar_pos = s.auto_bar_target = AutoTaskbarEnabled(s.id) ? 1.f : 0.f;
     s.sleep_pos = st.hide_sleeping_capsules ? 1.f : 0.f;
     s.upd_pos = s.upd_target = st.auto_check_updates ? 1.0f : 0.0f;
     s.theme.pos = s.theme.target = static_cast<float>(s.prefs.theme_mode);

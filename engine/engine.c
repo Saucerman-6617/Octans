@@ -1247,6 +1247,29 @@ static int companion_added(const octans_engine_t *eng, const uint8_t *added,
 
 /* Check both buses. A newly attached charging cable can change a receiver
  * card even if that receiver's own path hasn't changed. */
+/* A timeout is not an unplug. Preserve the panel cache and manual pins even
+ * after a complete inventory loses the last known path of a dual-mode device. */
+static int source_removed(const octans_engine_t *eng, const octans_device_slot_t *s,
+                          unsigned disconnected) {
+    /* A merged Windows Bluetooth reading can outlive its USB route.
+     * A vendor HID Bluetooth path still belongs to the HID inventory. */
+    if (s->view.conn == OCTANS_CONN_BLUETOOTH && !strncmp(s->last_stable_id, "bt:", 3)) return 0;
+    int known = 0;
+    for (unsigned bus = 0; bus < 2; ++bus) {
+        const char *group = s->poll_group[bus];
+        if (!*group) continue;
+        known = 1;
+        if (!strcmp(group, "xinput")) {
+            unsigned slot = s->poll_channel[bus];
+            if (slot >= OCTANS_MAX_XINPUT_SLOTS || !(disconnected & (1u << slot))) return 0;
+        } else {
+            for (size_t j = 0; j < eng->iface_count; ++j)
+                if (!strcmp(group, eng->ifaces[j].group_key)) return 0;
+        }
+    }
+    return known;
+}
+
 static int affected_slot(const octans_engine_t *eng, const octans_device_slot_t *s,
                          const uint8_t *added) {
     if (s->view.conn == OCTANS_CONN_BLUETOOTH || !strcmp(s->poll_group[0], "xinput")) return 1;
@@ -2220,7 +2243,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     unsigned skip_slots = 0;
     for (unsigned slot = 0; slot < OCTANS_MAX_XINPUT_SLOTS; ++slot)
         if (octans_merge_deferred(schedule, "xinput", slot)) skip_slots |= 1u << slot;
-    size_t x_count = octans_xinput_enumerate_except(xdevs, OCTANS_MAX_XINPUT_SLOTS, skip_slots);
+    unsigned disconnected = 0;
+    size_t x_count = octans_xinput_enumerate_except(xdevs, OCTANS_MAX_XINPUT_SLOTS, skip_slots, &disconnected);
     for (size_t i = 0; i < x_count && rcount < 64; ++i) {
         octans_proto_reading_t r;
         octans_reading_init(&r);
@@ -2304,6 +2328,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         if (poll_session && (s->in_use || (previous_slots & (1u << i))))
             observe_cache(s, s->in_use ? "after" : "removed", now_ms);
 #endif
+        if (s->in_use && ((enumerate && !eng->incomplete) || !strcmp(s->poll_group[0], "xinput")) &&
+            source_removed(eng, s, disconnected))
+            s->view.source_removed = 1;
         if (s->in_use && (!s->poll_deferred || s->poll_deferred == OCTANS_DEFER_QUIET))
             s->poll_due_ms = now_ms + interval_for(eng, s->view.id);
         if (s->in_use && s->poll_deferred && s->poll_due_ms <= now_ms && eng->incomplete)

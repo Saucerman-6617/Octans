@@ -1255,6 +1255,21 @@ void TraySyncAll(
     const UiState &st = GetState();
     const bool want_taskbar = (st.display_mode != DISPLAY_MODE_TRAY_ONLY && st.taskbar_display[0] != L'\0');
 
+    int automatic[MAX_DEVICES];
+    const size_t auto_count = SelectAutoTaskbar(devices, count, automatic);
+    wchar_t tips[MAX_DEVICES][128] = {};
+    TaskbarBatteryView taskbar_items[MAX_DEVICES] = {};
+    size_t on_bar = 0;
+    auto sync_bar = [&]() {
+        for (size_t i = 0; i < auto_count && matched_count + i < MAX_DEVICES; ++i) {
+            const auto &dev = devices[automatic[i]];
+            auto *tip = tips[matched_count + i];
+            BuildPinnedDeviceTooltip(tip, 128, dev);
+            taskbar_items[on_bar++] = {nullptr, &dev, tip, true};
+        }
+        return SyncTaskbarBattery(taskbar_items, on_bar, tb_dark);
+    };
+
     if (matched_count == 0) {
         /* Zero pinned devices -> build summary hover tooltip listing detected devices. */
         wchar_t tip[128] = {};
@@ -1295,6 +1310,16 @@ void TraySyncAll(
         for (size_t s = 1; s < MAX_DEVICES; ++s) {
             if (g_tray.slots[s].active || g_tray.slots[s].hicon) RemoveTraySlot(g_tray.slots[s]);
         }
+        if (auto_count) {
+            if (sync_bar() && st.display_mode == DISPLAY_MODE_TASKBAR_ONLY) {
+                DetachTraySlotFromShell(0);
+                StopTrayInitRetry();
+            } else {
+                UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
+                UpdateTrayInitRetry(!g_tray.slots[0].active);
+            }
+            return;
+        }
         if (st.display_mode == DISPLAY_MODE_TASKBAR_ONLY && want_taskbar) {
             /* Taskbar-only with 0 pinned devices: show standalone Octans Logo capsule on taskbar
              * and remove system tray icons (falling back to Tray Slot 0 if taskbar is unavailable). */
@@ -1317,13 +1342,10 @@ void TraySyncAll(
         return;
     }
 
-    wchar_t tips[MAX_DEVICES][128] = {};
-    TaskbarBatteryView taskbar_items[MAX_DEVICES] = {};
     BatteryDisplayMode modes[MAX_DEVICES] = {};
     bool dirty[MAX_DEVICES] = {};
     bool device_dark[MAX_DEVICES] = {};
     const bool system_dark = st.theme_mode == THEME_MODE_SYSTEM ? tb_dark : SystemTaskbarDarkMode();
-    size_t on_bar = 0;
     for (size_t s = 0; s < matched_count; ++s) {
         const auto &dev = devices[matched[s]];
         BuildPinnedDeviceTooltip(tips[s], 128, dev);
@@ -1338,7 +1360,7 @@ void TraySyncAll(
     for (size_t s = matched_count; s < MAX_DEVICES; ++s) {
         if (g_tray.slots[s].active || g_tray.slots[s].hicon) RemoveTraySlot(g_tray.slots[s]);
     }
-    SyncTaskbarBattery(taskbar_items, on_bar, tb_dark);
+    sync_bar();
     bool failed = false;
     // Keep each device reachable while its screen is disconnected or its gap is too small.
     for (size_t s = 0; s < matched_count; ++s) {

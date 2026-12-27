@@ -13,6 +13,7 @@ struct TaskbarBatteryView {
     HICON icon;
     const octans_device_view_t *device; /* nullptr => standalone Octans Logo capsule */
     const wchar_t *tooltip;             /* hover tooltip text matching system tray */
+    bool automatic = false;             /* temporary, no dedicated tray icon */
 };
 
 /* Sync taskbar battery capsules. Returns true if the taskbar widget is available on the

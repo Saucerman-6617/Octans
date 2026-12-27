@@ -304,6 +304,10 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"Nebula 图标颜色", L"Nebula 圖示顏色", L"Nebula icon color", L"Nebula アイコンの色", L"Nebula 아이콘 색상", L"Цвет значков Nebula" },
     { L"跟随主题", L"跟隨主題", L"Match theme", L"テーマに合わせる", L"테마에 맞춤", L"По теме" },
     { L"白色", L"白色", L"White", L"白", L"흰색", L"Белый" },
+    /* STR_AUTO_TASKBAR */
+    { L"自动在任务栏显示在线设备", L"自動在工作列顯示線上裝置", L"Auto-show connected devices", L"接続した機器を自動表示", L"연결된 기기 자동 표시", L"Показывать при подключении" },
+    /* STR_AUTO_TASKBAR_DEVICE */
+    { L"自动显示此设备", L"自動顯示此裝置", L"Auto-show this device", L"この機器を自動表示", L"이 기기 자동 표시", L"Автопоказ устройства" },
     /* STR_HIDE_SLEEPING_CAPSULES */
     { L"休眠时隐藏任务栏图标", L"休眠時隱藏工作列圖示", L"Hide sleeping devices", L"スリープ中は非表示", L"절전 중 아이콘 숨기기", L"Скрывать спящие" },
     /* STR_CAPSULE_NUMBERS */

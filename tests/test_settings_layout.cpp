@@ -1,15 +1,72 @@
 // Standalone layout check linked against the built UI archive. No windows or config writes.
 #include "../ui/ui_settings_dlg.cpp"
 #include <cstdio>
+#include <utility>
 
 int main() {
     using namespace octans_ui;
     int checked = 0;
-    for (int device = 0; device < 2; ++device) {
+    static_assert(sizeof(octans_device_view_t) == 296, "keep device snapshot ABI");
+    auto &st = GetState();
+    st.demo_hooks.on_action = [](int, void *) {};
+    int idx[MAX_DEVICES] = {};
+    octans_device_view_t views[4] = {};
+    for (int i = 0; i < 4; ++i) views[i].id[0] = static_cast<char>('a' + i);
+    auto select = [&]() { return SelectAutoTaskbar(views, 4, idx); };
+#define CHECK_AUTO(expr) do { if (!(expr)) { printf("auto taskbar failure at %d\n", __LINE__); return 4; } ++checked; } while (0)
+    st.display_mode = DISPLAY_MODE_BOTH;
+    CHECK_AUTO(!st.auto_taskbar && !select());
+    st.auto_taskbar = true;
+    views[1].power_state = OCTANS_PWR_SLEEPING;
+    views[2].power_state = OCTANS_PWR_OFFLINE;
+    CHECK_AUTO(select() == 2 && idx[0] == 0 && idx[1] == 3 && !st.pinned_count);
+    std::swap(views[0], views[3]);
+    views[1].power_state = OCTANS_PWR_CHARGING;
+    CHECK_AUTO(select() == 3 && idx[0] == 3 && idx[1] == 0 && idx[2] == 1);
+    views[3].power_state = OCTANS_PWR_SLEEPING;
+    CHECK_AUTO(select() == 3 && idx[0] == 3);
+    st.hide_sleeping_capsules = true;
+    CHECK_AUTO(select() == 2 && idx[0] == 0);
+    st.hide_sleeping_capsules = false;
+    CHECK_AUTO(select() == 3 && idx[0] == 3);
+    views[3].source_removed = 1;
+    CHECK_AUTO(select() == 2 && idx[0] == 0);
+    views[3].source_removed = 0;
+    CHECK_AUTO(select() == 2);
+    views[3].power_state = OCTANS_PWR_DISCHARGING;
+    CHECK_AUTO(select() == 3 && idx[2] == 3);
+    st.pinned_count = st.hidden_count = 1;
+    strcpy(st.pinned_ids[0], "b");
+    strcpy(st.hidden_ids[0], "d");
+    CHECK_AUTO(select() == 1 && idx[0] == 3 && !strcmp(st.pinned_ids[0], "b"));
+    ActionToggleAutoTaskbar("a");
+    CHECK_AUTO(!select() && !AutoTaskbarEnabled("a"));
+    ActionToggleAutoTaskbar("a");
+    CHECK_AUTO(select() == 1 && AutoTaskbarEnabled("a"));
+    strcpy(st.displays[0].id, "a");
+    st.displays[0].mask = DISP_MODE;
+    st.displays[0].prefs.display_mode = DISPLAY_MODE_TRAY_ONLY;
+    CHECK_AUTO(!select());
+    st.displays[0] = {};
+    st.hidden_count = st.pinned_count = 0;
+    views[1] = views[3];
+    CHECK_AUTO(select() == 2);
+    st.display_mode = DISPLAY_MODE_TRAY_ONLY;
+    CHECK_AUTO(!select() && !st.auto_count);
+    st.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
+    CHECK_AUTO(select() == 2);
+    st.auto_taskbar = false;
+    CHECK_AUTO(!select() && !st.auto_count && !st.pinned_count);
+#undef CHECK_AUTO
+    for (int device = 0; device < 4; ++device) {
+        st.auto_taskbar = device >= 2;
+        st.pinned_count = device == 3;
+        strcpy(st.pinned_ids[0], "a");
         for (int mode = 0; mode <= 2; ++mode) {
             for (int flags = 0; flags < 32; ++flags) {
                 SettingsState s{};
                 if (device) s.id[0] = 'a';
+                if (device >= 2) s.query_mode = 0;
                 s.width_scale = 1.f;
                 s.prefs.display_mode = static_cast<BatteryDisplayMode>(mode);
                 s.expanded = mode ? 1.f : 0.f;
@@ -25,6 +82,14 @@ int main() {
                      r.top < s.rc_display_mode.bottom || r.bottom > s.rc_details.top)) return 1;
                 if (s.rc_details.bottom > s.rc_poll_interval.top ||
                     s.rc_poll_interval.bottom >= s.logical_h) return 2;
+                const auto &a = s.rc_auto_bar;
+                const bool offered = mode && (!device || device == 2);
+                if ((a.right > 0) != offered || (offered &&
+                    (HitTestSettings(s, (a.left + a.right)/2, (a.top + a.bottom)/2) != SET_HIT_AUTO_TASKBAR ||
+                     a.top < s.rc_display_mode.bottom || a.bottom - a.top < 28 ||
+                     a.bottom > (device ? s.rc_details.top : r.top)))) return 3;
+                if (s.query_mode >= 0 && (s.rc_poll_interval.bottom > s.rc_query_mode.top ||
+                    s.rc_query_mode.bottom >= s.logical_h)) return 5;
                 ++checked;
             }
         }

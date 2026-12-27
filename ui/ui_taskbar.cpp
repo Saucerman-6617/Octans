@@ -29,6 +29,10 @@ struct BatteryCapsule {
     HICON icon = nullptr;
     int percent = -1;
     bool is_logo = false;
+    bool automatic = false;
+    int kind = -1, power = -1, style = -1, ink_step = -1;
+    bool low = false;
+    float scale = 0;
     char device_id[64] = {};
     wchar_t tooltip[128] = {};
 };
@@ -1195,19 +1199,21 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
     }
     const auto available = gaps;
     const char *moving_id = w.preview_position >= 0 ? w.preview_id : w.moving_id;
-    // Automatic groups keep their pinned order. A locally moved device uses
-    // the remaining gaps so the other devices stay put during a drag.
-    for (int pass = 0; pass < 3; ++pass) {
+    // Allocate every manual pin (including custom positions) before filling
+    // remaining gaps with temporary devices. A drag stays last in its group.
+    const int passes = w.count && w.items[w.count - 1].automatic ? 6 : 3;
+    for (int pass = 0; pass < passes; ++pass) {
         for (size_t i = 0; i < w.count; ++i) {
             if (placed[i]) continue;
             const int pos = PositionFor(w, w.items[i]);
             const bool moving = moving_id[0] && !strcmp(w.items[i].device_id, moving_id);
-            if (pass != (moving ? 2 : pos < 0 ? 0 : 1)) continue;
+            if (pass != (w.items[i].automatic ? 3 : 0) + (moving ? 2 : pos < 0 ? 0 : 1)) continue;
             const Span space = LargestGap(gaps);
             LONG extent = 0;
             size_t group[MAX_DEVICES], n = 0;
             for (size_t j = i; j < w.count; ++j) {
-                if (placed[j] || PositionFor(w, w.items[j]) != pos) continue;
+                if (placed[j] || w.items[j].automatic != w.items[i].automatic ||
+                    PositionFor(w, w.items[j]) != pos) continue;
                 if (!moving && moving_id[0] && !strcmp(w.items[j].device_id, moving_id)) continue;
                 LONG next = extent + (n ? gap : 0) + lengths[j];
                 if (next + 2 * gap > space.end - space.first) break;
@@ -2380,8 +2386,28 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             percent = device.power_state == OCTANS_PWR_OFFLINE ? -1 : device.battery_percent;
             dev_id = device.id;
         }
-        if (item.is_logo != is_logo || item.percent != percent) {
+        if (item.is_logo != is_logo || item.percent != percent || item.automatic != items[i].automatic) {
             changed = true;
+            item.rendered_px = 0;
+        }
+        item.automatic = items[i].automatic;
+        if (item.automatic) {
+            // No tray HICON to invalidate on changes to an automatic device.
+            const auto &d = *items[i].device;
+            const auto style = GetEffectiveDeviceStyle(st, dev_id);
+            const float scale = GetEffectiveDeviceScale(st, dev_id);
+            const int step = style == TRAY_STYLE_NEBULA ? NebulaInkStep(dev_id) : 0;
+            if (item.kind != d.kind || item.power != d.power_state || item.low != !!d.is_low_battery ||
+                item.style != style || item.scale != scale || item.ink_step != step) {
+                item.kind = d.kind;
+                item.power = d.power_state;
+                item.low = d.is_low_battery != 0;
+                item.style = style;
+                item.scale = scale;
+                item.ink_step = step;
+                item.rendered_px = 0;
+                changed = true;
+            }
         }
         const auto p = DisplayFor(dev_id);
         const auto &old = item.prefs;
@@ -2670,7 +2696,7 @@ static void CALLBACK DragTick(HWND, UINT, UINT_PTR, DWORD) {
     const auto now = GetTickCount64();
     const bool down = PrimaryDown();
     if (!GetCursorPos(&pt) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || now - drag.start > 30000 ||
-        !IsDevicePinned(GetState(), drag.id)) {
+        (!IsDevicePinned(GetState(), drag.id) && !TaskbarShowsDevice(drag.id))) {
         CancelDeviceDrag();
         return;
     }

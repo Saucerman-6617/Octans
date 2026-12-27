@@ -368,6 +368,11 @@ int NebulaInkStep(const char *id);
 void PreviewNebulaInk(const char *id, float amount);
 
 /* Global UI state owned by ui_api.cpp and shared with ui_panel/ui_tray. */
+struct AutoTaskbarEntry {
+    char id[64];
+    bool excluded;
+};
+
 struct UiState : DisplayPrefs {
     DeviceDisplay displays[MAX_DEVICES] = {};
     int nebula_ink_step = -1;
@@ -392,9 +397,13 @@ struct UiState : DisplayPrefs {
     int custom_panel_x = 0;
     int custom_panel_y = 0;
 
+    bool hide_sleeping_capsules = false;
+    bool auto_taskbar = false;
+    AutoTaskbarEntry auto_entries[MAX_DEVICES] = {};
+    size_t auto_count = 0;
+
     /* Lightweight daily background version check (read-only, user-toggleable) */
     bool auto_check_updates = true;
-    bool hide_sleeping_capsules = false;
     uint64_t last_update_check_sec = 0;
     bool update_available = false;
     bool update_check_running = false;
@@ -488,6 +497,9 @@ size_t CountActivePinnedDevices(const UiState &st);
 void ActionTriggerRefresh();
 void ActionTriggerFullScan(const char *taskbar_device = nullptr);
 void ActionTogglePinDevice(const char *device_id);
+bool AutoTaskbarEnabled(const char *id);
+void ActionToggleAutoTaskbar(const char *id);
+size_t SelectAutoTaskbar(const octans_device_view_t *devices, size_t count, int *indices);
 void ActionRemoveDevice(const char *device_id);
 void ActionSetDeviceKind(const char *device_id, octans_device_kind_t kind);
 void ActionSetDeviceStyle(const char *device_id, int style_or_reset);

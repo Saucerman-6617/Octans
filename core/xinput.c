@@ -162,10 +162,12 @@ int octans_xinput_map_battery(uint8_t type, uint8_t level, int *out_pct, int *ou
 }
 
 size_t octans_xinput_enumerate(octans_xinput_battery_t *out, size_t max_count) {
-    return octans_xinput_enumerate_except(out, max_count, 0);
+    return octans_xinput_enumerate_except(out, max_count, 0, NULL);
 }
 
-size_t octans_xinput_enumerate_except(octans_xinput_battery_t *out, size_t max_count, unsigned skip_slots) {
+size_t octans_xinput_enumerate_except(octans_xinput_battery_t *out, size_t max_count, unsigned skip_slots,
+                                       unsigned *disconnected) {
+    if (disconnected) *disconnected = 0;
     if (!out || max_count == 0) return 0;
 
     HMODULE mod = LoadLibraryW(L"xinput1_4.dll");
@@ -188,7 +190,10 @@ size_t octans_xinput_enumerate_except(octans_xinput_battery_t *out, size_t max_c
         if (skip_slots & (1u << slot)) continue;
         octans_xinput_batt_info_t bi;
         memset(&bi, 0, sizeof(bi));
-        if (u.fn(slot, OCTANS_XINPUT_BATTERY_DEVTYPE_GAMEPAD, &bi) != ERROR_SUCCESS) {
+        DWORD result = u.fn(slot, OCTANS_XINPUT_BATTERY_DEVTYPE_GAMEPAD, &bi);
+        if (result != ERROR_SUCCESS || bi.BatteryType == OCTANS_BATTERY_TYPE_DISCONNECTED) {
+            if (disconnected && (result == ERROR_DEVICE_NOT_CONNECTED || result == ERROR_SUCCESS))
+                *disconnected |= 1u << slot;
             continue;
         }
         int pct = -1;

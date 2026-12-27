@@ -300,6 +300,8 @@ static void LoadUiConfig() {
     const int legacy = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleFixedPct", 100, ini));
     const int fallback = legacy < 0 ? 0 : legacy > 100 ? kPositionScale : legacy * (kPositionScale / 100);
     g_state.capsule_position = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsulePosition", fallback, ini));
+    g_state.auto_taskbar = GetPrivateProfileIntW(L"UI", L"AutoTaskbar", 0, ini) != 0;
+    g_state.auto_count = 0;
     g_state.hide_sleeping_capsules = GetPrivateProfileIntW(L"UI", L"HideSleepingCapsules", 0, ini) != 0;
     g_state.capsule_numbers = GetPrivateProfileIntW(L"UI", L"CapsuleNumbers", 1, ini) != 0;
     const int gap = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleGap", kDefaultCapsuleGap, ini));
@@ -538,6 +540,7 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"NebulaWhite", g_state.nebula_white ? L"1" : L"0", ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_position);
     WritePrivateProfileStringW(L"UI", L"CapsulePosition", buf, ini);
+    WritePrivateProfileStringW(L"UI", L"AutoTaskbar", g_state.auto_taskbar ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"HideSleepingCapsules", g_state.hide_sleeping_capsules ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleNumbers", g_state.capsule_numbers ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBold", g_state.capsule_bold ? L"1" : L"0", ini);
@@ -1341,6 +1344,84 @@ void ActionSetDeviceAlert(const char *device_id, bool enabled, int threshold) {
     }
 }
 
+static AutoTaskbarEntry *AutoEntry(const char *id) {
+    for (size_t i = 0; i < g_state.auto_count; ++i)
+        if (!strcmp(id, g_state.auto_entries[i].id)) return &g_state.auto_entries[i];
+    return nullptr;
+}
+
+bool AutoTaskbarEnabled(const char *id) {
+    if (!id || !*id) return g_state.auto_taskbar;
+    if (const auto *entry = AutoEntry(id)) return !entry->excluded;
+    if (g_state.demo_hooks.on_action) return true;
+    wchar_t dir[MAX_PATH], ini[MAX_PATH], key[64] = {};
+    GetUiIniPath(dir, ini);
+    MultiByteToWideChar(CP_UTF8, 0, id, -1, key, 64);
+    return !GetPrivateProfileIntW(L"TaskbarAutoExclude", key, 0, ini);
+}
+
+static void SetAutoExcluded(const char *id, bool excluded) {
+    if (auto *entry = AutoEntry(id)) entry->excluded = excluded;
+    if (g_state.demo_hooks.on_action) return;
+    wchar_t dir[MAX_PATH], ini[MAX_PATH], key[64] = {};
+    GetUiIniPath(dir, ini);
+    if (dir[0]) CreateDirectoryW(dir, nullptr);
+    if (MultiByteToWideChar(CP_UTF8, 0, id, -1, key, 64))
+        WritePrivateProfileStringW(L"TaskbarAutoExclude", key, excluded ? L"1" : nullptr, ini);
+}
+
+/* Keep arrival order across re-sorted snapshots. These are display slots only,
+ * never pin IDs, tray slots or polling priorities. Read exceptions once per arrival. */
+size_t SelectAutoTaskbar(const octans_device_view_t *devices, size_t count, int *indices) {
+    auto &st = g_state;
+    if (!st.auto_taskbar || st.display_mode == DISPLAY_MODE_TRAY_ONLY || !count) {
+        st.auto_count = 0;
+        return 0;
+    }
+    AutoTaskbarEntry next[MAX_DEVICES] = {};
+    size_t used = 0, shown = 0;
+    auto append = [&](size_t i, const AutoTaskbarEntry *prev) {
+        const auto &dev = devices[i];
+        if (!dev.id[0] || dev.source_removed || dev.power_state == OCTANS_PWR_OFFLINE ||
+            IsDevicePinned(st, dev.id) || IsDeviceHidden(st, dev.id)) return;
+        const auto *custom = FindDisplay(dev.id);
+        if (custom && (custom->mask & DISP_MODE) && custom->prefs.display_mode == DISPLAY_MODE_TRAY_ONLY)
+            return;
+        const bool sleeping = dev.power_state == OCTANS_PWR_SLEEPING;
+        if (sleeping && !prev) return;
+        for (size_t j = 0; j < used; ++j)
+            if (!strcmp(dev.id, next[j].id)) return;
+        auto &entry = next[used++];
+        memcpy(entry.id, dev.id, sizeof(entry.id));
+        entry.excluded = prev ? prev->excluded : !AutoTaskbarEnabled(dev.id);
+        if (!entry.excluded && !(sleeping && st.hide_sleeping_capsules))
+            indices[shown++] = static_cast<int>(i);
+    };
+    for (size_t j = 0; j < st.auto_count; ++j) {
+        for (size_t i = 0; i < count; ++i) {
+            if (strcmp(st.auto_entries[j].id, devices[i].id)) continue;
+            append(i, &st.auto_entries[j]);
+            break;
+        }
+    }
+    for (size_t i = 0; i < count && used < MAX_DEVICES; ++i)
+        if (!AutoEntry(devices[i].id)) append(i, nullptr);
+    memcpy(st.auto_entries, next, used * sizeof(*next));
+    st.auto_count = used;
+    return shown;
+}
+
+void ActionToggleAutoTaskbar(const char *id) {
+    if (id && *id) {
+        SetAutoExcluded(id, AutoTaskbarEnabled(id));
+    } else {
+        g_state.auto_taskbar = !g_state.auto_taskbar;
+        SaveUiConfig();
+    }
+    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count,
+                g_state.tray_style, g_state.tray_scale);
+}
+
 void ActionTogglePinDevice(const char *device_id) {
     if (!device_id || !device_id[0]) return;
 
@@ -1353,13 +1434,15 @@ void ActionTogglePinDevice(const char *device_id) {
     }
 
     if (found >= 0) {
-        /* Unpin: allow unpinning down to 0 so the last taskbar slot cleanly returns to Octans Logo! */
+        // Respect an explicit unpin instead of immediately recreating the same capsule.
+        if (g_state.auto_taskbar) SetAutoExcluded(device_id, true);
         for (size_t i = static_cast<size_t>(found); i + 1 < g_state.pinned_count; ++i) {
             memcpy(g_state.pinned_ids[i], g_state.pinned_ids[i + 1], sizeof(g_state.pinned_ids[i]));
         }
         g_state.pinned_count--;
         g_state.pinned_ids[g_state.pinned_count][0] = '\0';
     } else if (g_state.pinned_count < MAX_DEVICES) {
+        if (g_state.auto_taskbar) SetAutoExcluded(device_id, false);
         /* Pin: add dedicated tray icon for this device */
         strncpy(g_state.pinned_ids[g_state.pinned_count], device_id, 63);
         g_state.pinned_ids[g_state.pinned_count][63] = '\0';
@@ -1807,6 +1890,8 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks) {
         g_state.tray_style = TRAY_STYLE_OCTANS;
         g_state.tray_scale = kDefaultTrayScale;
         g_state.display_mode = DISPLAY_MODE_TRAY_ONLY;
+        g_state.auto_taskbar = false;
+        g_state.auto_count = 0;
         g_state.taskbar_display[0] = L'\0';
         g_state.has_custom_panel_pos = false;
         g_state.pinned_count = 0;

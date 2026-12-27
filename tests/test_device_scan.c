@@ -675,8 +675,13 @@ size_t __wrap_octans_misiom_poll_all(const octans_merge_state_t *s, const octans
 size_t __wrap_octans_airpods_poll(octans_proto_reading_t *r, size_t n, uint64_t now) {
     (void)r; (void)n; (void)now; return 0;
 }
-size_t __wrap_octans_xinput_enumerate_except(octans_xinput_battery_t *r, size_t n, unsigned skip) {
-    (void)r; (void)n; (void)skip; return 0;
+static int mock_xinput;
+size_t __wrap_octans_xinput_enumerate_except(octans_xinput_battery_t *r, size_t n, unsigned skip,
+                                              unsigned *disconnected) {
+    *disconnected = mock_xinput == -1 && !(skip & 2u) ? 2u : 0;
+    if (mock_xinput != 1 || !n || (skip & 2u)) return 0;
+    r[0] = (octans_xinput_battery_t){.slot=1, .battery_percent=65};
+    return 1;
 }
 int __wrap_octans_rose_query(uint64_t address, octans_rose_levels_t *out) {
     ++rose_queries;
@@ -814,6 +819,26 @@ static void test_dispatch(const wchar_t *ini) {
     octans_engine_destroy(eng);
 }
 
+static void test_xinput_disconnect(void) {
+    octans_config_t cfg = {0};
+    size_t old = present;
+    present = 0;
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    octans_device_view_t v;
+    const int replies[] = {1, 0, -1, 1}; /* connected, call failed, disconnected, reconnected */
+    for (size_t i = 0; i < ARRAYSIZE(replies); ++i) {
+        used = 0;
+        mock_xinput = replies[i];
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !strcmp(v.id, "xinput:slot1"));
+        CHECK(v.source_removed == (mock_xinput == -1));
+    }
+    mock_xinput = 0;
+    present = old;
+    used = 0;
+    octans_engine_destroy(eng);
+}
+
 static void test_discovery(const wchar_t *ini) {
     octans_config_t cfg = {.ui_notify=receive};
     mouse = 65;
@@ -844,9 +869,23 @@ static void test_discovery(const wchar_t *ini) {
     octans_device_view_t v[2];
     CHECK(octans_engine_get_devices(eng, v, 2) == 2);
     CHECK(v[0].power_state != OCTANS_PWR_SLEEPING && v[1].power_state != OCTANS_PWR_SLEEPING);
+    CHECK(!v[0].source_removed && !v[1].source_removed);
     partial = 0;
+    CHECK(!octans_engine_poll(eng, 1));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 2);
+    CHECK(v[0].source_removed == (v[0].kind == OCTANS_DEV_KEYBOARD));
+    CHECK(v[1].source_removed == (v[1].kind == OCTANS_DEV_KEYBOARD));
+    CHECK(v[0].source_removed != v[1].source_removed);
     present = 3;
-    CHECK(!octans_engine_discover(eng, 1));
+    old = enumerations;
+    CHECK(!octans_engine_discover(eng, 1) && old == enumerations);
+    second = -1;
+    CHECK(!octans_engine_discover(eng, 0) && old + 1 == enumerations);
+    CHECK(octans_engine_get_devices(eng, v, 2) == 2 && v[0].source_removed != v[1].source_removed);
+    second = 52;
+    CHECK(!octans_engine_poll(eng, 1));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 2);
+    CHECK(!v[0].source_removed && !v[1].source_removed);
     octans_engine_destroy(eng);
     CHECK(WritePrivateProfileStringW(L"DevicePoll", NULL, NULL, ini));
 
@@ -1963,6 +2002,12 @@ static void test_falcon3_extreme(void) {
     devices[0]=radio; present=1;
     vendor_silent=-1; /* Failed interrupt write must not fall back to control. */
     CHECK(!octans_engine_poll(eng,1) && vendor_writes==18);
+    /* A missing charging cable and a missed query must not hide the radio. */
+    CHECK(octans_engine_get_devices(eng,v,2)==1 && !v->source_removed);
+    present=0;
+    CHECK(!octans_engine_discover(eng,0) && vendor_writes==18);
+    CHECK(octans_engine_get_devices(eng,v,2)==1 && v->source_removed);
+    present=1;
     vendor_silent=0;
     octans_engine_destroy(eng);
     CHECK(opens==closes);
@@ -3077,6 +3122,7 @@ int main(void) {
     octans_hid_set_stop_event(stop);
     test_routes();
     test_dispatch(ini);
+    test_xinput_disconnect();
     test_discovery(ini);
     test_late_device();
     test_reconnect(ini);
