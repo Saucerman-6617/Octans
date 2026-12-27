@@ -106,6 +106,8 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"\u4f4e\u7535\u91cf", L"\u4f4e\u96fb\u91cf", L"Low", L"\u4f4e\u96fb\u6c60", L"\ubd80\uc871", L"\u041d\u0438\u0437\u043a\u0438\u0439" },
     /* STR_PWR_ESTIMATED */
     { L"\u4f30\u7b97", L"\u4f30\u7b97", L"Est.", L"\u63a8\u5b9a", L"\ucd94\uc815", L"\u041f\u0440\u0438\u0431\u043b." },
+    /* STR_PWR_UNKNOWN_LEVEL */
+    { L"\u7535\u91cf\u672a\u77e5", L"\u96fb\u91cf\u672a\u77e5", L"Battery unknown", L"\u6b8b\u91cf\u4e0d\u660e", L"\uc794\ub7c9 \ubbf8\uc0c1", L"\u0417\u0430\u0440\u044f\u0434 \u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u0435\u043d" },
     /* STR_PWR_CONNECTED */
     { L"\u5df2\u8fde\u63a5", L"\u5df2\u9023\u7dda", L"Connected", L"\u63a5\u7d9a\u6e08\u307f", L"\uc5f0\uacb0\ub428", L"\u041f\u043e\u0434\u043a\u043b." },
     /* STR_CASE_PREFIX */

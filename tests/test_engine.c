@@ -14563,6 +14563,9 @@ static void test_razer_viper_ultimate_dock(void) {
     ASSERT_TRUE(octans_proto_razer_status_is_level(st));
     ASSERT_EQ_INT(76, octans_round_div((uint32_t)val * 100u, 255u));
     ASSERT_TRUE(!octans_proto_parse_razer90_tx(level, 91, 0x84, 0x0B, &st, &val));
+    const int states[] = {0,1,-1,-1,1,1,-1,-1};
+    for (uint8_t i=0; i<8; ++i) ASSERT_EQ_INT(states[i], octans_razer_viper_charge(i));
+    ASSERT_EQ_INT(-1, octans_razer_viper_charge(255));
     h.pid = 0x00D7;
     ASSERT_TRUE(!octans_razer_charge_first(&h));
     h.pid = 0x007B;

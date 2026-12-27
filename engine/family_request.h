@@ -477,6 +477,7 @@ int octans_proto_parse_xiberia_blk(const uint8_t *buf, size_t len, octans_proto_
 /* Razer command status: only 02 (OK) carries a fresh battery level. */
 int octans_proto_razer_status_is_level(uint8_t status);
 uint8_t octans_razer_next_tx(uint16_t pid, uint8_t *sequence);
+int octans_razer_viper_charge(uint8_t state);
 int octans_razer_charge_first(const octans_hid_info_t *info);
 
 /* ---- Read-only status queries on one exact collection per receiver / cable ---- */

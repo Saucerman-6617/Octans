@@ -751,6 +751,11 @@ static void FormatSubLabel(const octans_device_view_t &d, wchar_t *buf, size_t c
         buf[cap - 1] = L'\0';
         return;
     }
+    if (d.battery_percent < 0 && d.power_state == OCTANS_PWR_UNKNOWN) {
+        wcsncpy(buf, Tr(STR_PWR_UNKNOWN_LEVEL), cap - 1);
+        buf[cap - 1] = L'\0';
+        return;
+    }
     if (d.is_low_battery || (d.battery_percent >= 0 && d.battery_percent <= 10)) {
         *semantic_kind = 1;
         if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, Tr(STR_PWR_LOW));

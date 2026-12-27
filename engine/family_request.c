@@ -8843,21 +8843,39 @@ int octans_razer_charge_first(const octans_hid_info_t *info) {
            !info->input_len && !info->output_len;
 }
 
+/* Synapse 4 product 122, Get Device Charging Status. Neither a fault
+ * (2/3) nor a charge limit (6) proves current flow or a full battery. */
+int octans_razer_viper_charge(uint8_t state) {
+    if (state == 0) return 0;
+    return state == 1 || state == 4 || state == 5 ? 1 : -1;
+}
+
+enum { RAZER_CHARGE_STALE = -2 };
 /* One write only. Allow a late answer from the receiver, but don't treat a
  * busy, failed, or unrelated transaction as a confirmed charging state. */
-static int razer90_charging(octans_hid_dev_t *dev, size_t flen, uint8_t tx, int sequenced, int first) {
+static int razer90_charging(octans_hid_dev_t *dev, size_t flen, uint8_t tx, int sequenced, int first, int viper) {
     uint8_t req[91], resp[128];
     octans_proto_build_razer90(tx, 0x84u, req);
     if (octans_hid_set_feature(dev, req + (flen == 90u), flen == 90u ? 90u : 91u) != 0) return -1;
+    int result = -1;
     for (int i = 0; i < (first ? 2 : 1); ++i) {
         uint8_t st, val;
         Sleep(60u);
-        if (octans_hid_get_feature(dev, 0x00u, resp, flen) < 0 ||
-            !octans_proto_parse_razer90_tx(resp, flen, 0x84u, tx, &st, &val)) continue;
-        if (st == 0x02u || (!sequenced && st == 0x01u))
+        int n = octans_hid_get_feature(dev, 0x00u, resp, flen);
+        if (n != (int)flen) continue;
+        if (!octans_proto_parse_razer90_tx(resp, flen, 0x84u, tx, &st, &val)) {
+            if (viper && resp[7] == 7 && (resp[8] == 0x80 || resp[8] == 0x84))
+                result = RAZER_CHARGE_STALE;
+            continue;
+        }
+        if (viper) {
+            if (st == 2 && resp[6] == 2 && resp[9] == 0) return octans_razer_viper_charge(val);
+            result = st == 1 ? RAZER_CHARGE_STALE : -1;
+        } else if (st == 0x02u || (!sequenced && st == 0x01u)) {
             return first && val > 1u ? -1 : val != 0;
+        }
     }
-    return -1;
+    return result;
 }
 
 /* Get Multiple Device Wireless Connection Status V2. Require both
@@ -8908,7 +8926,8 @@ static int run_razer90_live(int variant, int wired, const octans_hid_info_t *inf
     if (flen > sizeof(resp)) flen = sizeof(resp);
     int send_90 = (flen == 90u) ? 1 : 0;
     uint8_t used_tx = tx_list[0];
-    int charging = charge_first ? razer90_charging(&dev, flen, razer_tx(out->pid), 1, 1) : -1;
+    const int viper = charge_first && info->pid == 0x007B;
+    int charging = charge_first ? razer90_charging(&dev, flen, razer_tx(out->pid), 1, 1, viper) : -1;
 
     static const DWORD wait_ms[4] = {30u, 60u, 120u, 200u};
     const int basilisk35 = dual && info->pid == 0x00D7u;
@@ -8970,7 +8989,11 @@ static int run_razer90_live(int variant, int wired, const octans_hid_info_t *inf
     if (ok && out->valid) {
         if (!charge_first) {
             if (sequenced) used_tx = razer_tx(out->pid);
-            charging = razer90_charging(&dev, flen, used_tx, sequenced, 0);
+            charging = razer90_charging(&dev, flen, used_tx, sequenced, 0, 0);
+        } else if (viper && charging == RAZER_CHARGE_STALE) {
+            /* #278: only retry after the following level reply proved the
+             * mouse is awake. Never retry a valid zero or a dock fault. */
+            charging = razer90_charging(&dev, flen, razer_tx(out->pid), 1, 1, 1);
         }
         if (wired || charging > 0) {
             out->power_state = (out->battery_percent >= 100) ? OCTANS_PWR_FULL
@@ -9792,7 +9815,10 @@ static int query_razer_kitty_v3(octans_hid_dev_t *dev, octans_proto_reading_t *o
 }
 
 static int parse_eweadn_x23se_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
-    return octans_proto_parse_eweadn_x23se(buf, len, *(const int *)ctx, out);
+    /* An ambiguous receiver echo is only a fallback. Give a subsequent
+     * live frame the rest of the existing read window, without a new write. */
+    return octans_proto_parse_eweadn_x23se(buf, len, *(const int *)ctx, out) &&
+           !out->cached_reading;
 }
 
 static int query_eweadn_x23se(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
@@ -9819,6 +9845,7 @@ static int query_eweadn_x23se(octans_hid_dev_t *dev, octans_proto_reading_t *out
     octans_proto_build_eweadn_freq(scheme_c, req);
     if (hid_query_tx_ctx(dev, 3, req + 1, 64u, 4, 200u, -64,
                          parse_eweadn_x23se_reply, &scheme_c, out)) return 1;
+    if (out->valid && out->cached_reading) return 1;
 
     scheme_c = 0;
     octans_proto_build_eweadn_freq(scheme_c, req);
@@ -11506,7 +11533,24 @@ static int run_feature_or_output_live(const proto_entry_t *e,
              * control OUT only on write failure, never on a missing reply. */
             int sent = hyperx_ngenuity_audio(info) ? octans_hid_write_output_intr(&dev, req, rlen)
                                                   : octans_hid_write_output(&dev, req, rlen);
-            ok = sent == 0 && hid_read_matching_response(&dev, 4, 120u, 1, wrap_parse_family, (void *)e, out);
+            if (sent == 0 && e->variant == VAR_HX_GEN2 && hyperx_ngenuity_audio(info)) {
+                /* Cloud III: unrelated events can precede 66 89. Keep a
+                 * single read pending up to the original 4 x 120 ms budget
+                 * instead of cancelling and reissuing it every 120 ms. */
+                ULONGLONG end = GetTickCount64() + 480u;
+                for (int i = 0; i < 32; ++i) {
+                    ULONGLONG now = GetTickCount64();
+                    if (now >= end) break;
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), (uint32_t)(end - now));
+                    if (n <= 0) break;
+                    if (octans_proto_parse_hyperx(resp, (size_t)n, e->variant, out)) {
+                        ok = 1;
+                        break;
+                    }
+                }
+            } else {
+                ok = sent == 0 && hid_read_matching_response(&dev, 4, 120u, 1, wrap_parse_family, (void *)e, out);
+            }
         }
     } else if (e->family == FAM_RAPOO_PUSH) {
         if (e->variant == VAR_RAPOO_GEN1_BA && dev.output_len + 1u >= 33u) {

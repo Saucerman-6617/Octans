@@ -905,6 +905,8 @@ static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line,
         }
     } else if (d.battery_percent >= 0) {
         _snwprintf(line, cap - 1, L"%ls%ls: %d%%", nl, nm, static_cast<int>(d.battery_percent));
+    } else if (d.power_state == OCTANS_PWR_UNKNOWN) {
+        _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_UNKNOWN_LEVEL));
     } else {
         _snwprintf(line, cap - 1, L"%ls%ls: --", nl, nm);
     }

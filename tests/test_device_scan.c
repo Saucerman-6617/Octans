@@ -408,10 +408,16 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
     }
     if (devices[0].vid == 0x03F0) {
         if (!vendor_writes) return 0;
-        CHECK(ms == 120u && cap >= dev->input_len);
+        CHECK((devices[0].pid == 0x08BE ? ms == 120u : ms > 0 && ms <= 480u) && cap >= dev->input_len);
         ++packets;
-        if (vendor_silent) return 0;
+        if (vendor_silent == 1) return 0;
+        if (vendor_silent == 3) return -1;
         memset(b, 0, dev->input_len);
+        if (vendor_silent == 2 && packets <= 8) {
+            b[0]=0x66;
+            b[1]=packets & 1 ? 0x89 : 0x80; /* echo / unrelated event */
+            return dev->input_len;
+        }
         if (devices[0].pid == 0x08BE) memcpy(b, (uint8_t[]){0x51,2,48,0,0,0,0x80}, 7);
         else memcpy(b, (uint8_t[]){0x66,0x89,0x0E,0xD7,48}, 5);
         return dev->input_len;
@@ -2513,15 +2519,16 @@ static void test_hyperx_transport(void) {
         devices[0] = (octans_hid_info_t){.vid=0x03F0,.pid=pids[i],.interface_num=3,
             .usage_page=0xFF13,.usage=alpha ? 0xFF00 : 1,.input_len=alpha ? 64 : 62,
             .output_len=alpha ? 64 : 62,.path=L"vendor",.group_key="hx"};
-        for (vendor_silent = 0; vendor_silent <= 1; ++vendor_silent) {
+        for (vendor_silent = 0; vendor_silent <= (alpha ? 1 : 3); ++vendor_silent) {
             vendor_writes = packets = opens = closes = 0;
             octans_engine_t *eng = octans_engine_create(NULL);
             CHECK(!octans_engine_poll(eng, 1));
             CHECK(opens == 1 && closes == 1 && vendor_writes == 1);
-            CHECK(packets == (vendor_silent ? 4 : 1));
+            CHECK(packets == (vendor_silent == 2 ? 9 : alpha && vendor_silent ? 4 : 1));
             octans_device_view_t v = {0};
-            CHECK(octans_engine_get_devices(eng, &v, 1) == (vendor_silent ? 0u : 1u));
-            if (!vendor_silent) CHECK(v.battery_percent == 48 && v.kind == OCTANS_DEV_HEADSET);
+            int online = vendor_silent == 0 || vendor_silent == 2;
+            CHECK(octans_engine_get_devices(eng, &v, 1) == (size_t)online);
+            if (online) CHECK(v.battery_percent == 48 && v.kind == OCTANS_DEV_HEADSET);
             octans_engine_destroy(eng);
         }
     }
