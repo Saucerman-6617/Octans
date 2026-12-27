@@ -13,7 +13,9 @@
 /* #237. No device I/O. Two identical receivers with independent reports. */
 static int checks, paused, opens, closes, features, queries, reverse, offline, single, hid_only, writes, reads, echo;
 #define CHECK(v) do { ++checks; assert(v); } while (0)
+static int lost_parent, lost_read;
 static int mock_usb_group(const wchar_t *path, char out[64]) {
+    if (lost_parent && wcsstr(path, L"aaaa")) { out[0] = 0; return 0; }
     if (wcsstr(path, L"aaaa")) strcpy(out, "aries@11111111");
     else if (wcsstr(path, L"bbbb")) strcpy(out, "aries@22222222");
     else strcpy(out, "alpha@33333333");
@@ -42,9 +44,11 @@ static int mock_standard(octans_hid_dev_t *dev, int *percent, int *signal, uint1
     return 0;
 }
 
+static int inventory_failed;
 static int mock_list_size(unsigned long *count, LPGUID guid, DEVINSTID_W id, unsigned long flags) {
     (void)id;
     (void)flags;
+    if (inventory_failed) return CR_FAILURE;
     *count = !hid_only && guid && guid->Data1 == 0x6994AD04u ? 2048u : 1u;
     return 0;
 }
@@ -86,6 +90,7 @@ static HANDLE mock_create(const wchar_t *path, unsigned long access, unsigned lo
     (void)flags;
     (void)template;
     assert(path && wcsstr(path, L"xmosctl"));
+    if (lost_read && wcsstr(path, L"aaaa")) return INVALID_HANDLE_VALUE;
     return (HANDLE)(uintptr_t)(wcsstr(path, L"aaaa") ? 1u : 2u);
 }
 
@@ -141,6 +146,25 @@ static int mock_input(octans_hid_dev_t *dev, uint8_t *b, size_t n, uint32_t time
 #define CloseHandle mock_close_handle
 #include "../engine/misiom.c"
 
+#ifdef OCTANS_SCAN_TEST
+/* Use the same real Misiom implementation in the worker replay. */
+int scan_misiom_io_ok(void) {
+    return checks && queries && features && opens == closes && !writes;
+}
+
+void scan_misiom_reverse(int enabled) { reverse = enabled; }
+
+void scan_misiom_errors(int parent, int read) {
+    lost_parent = parent;
+    lost_read = read;
+}
+
+void scan_misiom_fixture(unsigned count, int failed) {
+    hid_only = !count;
+    single = count == 1;
+    inventory_failed = failed;
+}
+#else
 int main(void) {
     octans_hid_info_t h[3] = {
         {.vid=0x39A5, .pid=0x3D21, .group_key="aries@11111111", .path=L"aaaa-hid", .feature_len=32},
@@ -150,10 +174,13 @@ int main(void) {
     octans_merge_state_t state = {0};
     octans_proto_reading_t r[3];
     octans_device_view_t v[3];
+    octans_misiom_inventory_t audio;
     char first[64];
     for (reverse = 0; reverse <= 1; ++reverse) {
         int hit[3] = {0};
-        CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3) == 2);
+        CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3, NULL, &audio) == 2);
+        CHECK(audio.complete && audio.count == 2 && !strcmp(audio.routes[0].id, r[0].poll_group) &&
+              !strcmp(audio.routes[1].id, r[1].poll_group));
         CHECK(hit[0] && hit[1] && !hit[2]);
         CHECK(r[reverse].battery_percent == 83 && r[!reverse].battery_percent == 52);
         CHECK(strcmp(r[0].stable_id, r[1].stable_id));
@@ -166,24 +193,26 @@ int main(void) {
     CHECK(queries == 4 && opens == 2 && features == 2 && closes == opens);
     int hit[3] = {0};
     paused = 1;
-    CHECK(!octans_misiom_poll_all(NULL, h, 3, hit, r, 3) && queries == 4);
+    CHECK(!octans_misiom_poll_all(NULL, h, 3, hit, r, 3, NULL, &audio) && queries == 4);
+    CHECK(!audio.complete);
     paused = 0; reverse = 0; offline = 1;
-    CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3) == 2 && r[1].offline && features == 2);
+    CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3, NULL, NULL) == 2 && r[1].offline && features == 2);
     state.slots[0].poll_deferred = 1;
     memset(hit, 0, sizeof(hit));
-    CHECK(octans_misiom_poll_all(&state, h, 3, hit, r, 3) == 1);
+    CHECK(octans_misiom_poll_all(&state, h, 3, hit, r, 3, NULL, &audio) == 1);
+    CHECK(audio.complete && audio.count == 2);
     CHECK(queries == 7 && hit[0] && hit[1] && !hit[2]);
     single = 1;
     memset(&state, 0, sizeof(state));
     memset(hit, 0, sizeof(hit));
-    CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3) == 1 && hit[0] && !hit[1] && !hit[2]);
+    CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3, NULL, NULL) == 1 && hit[0] && !hit[1] && !hit[2]);
     octans_merge_apply(&state, r, 1, 2000);
     CHECK(octans_merge_export(&state, v, 3) == 1 && !strcmp(v[0].id, "dev:39a5:misiomariespro"));
     single = 0;
     reverse = 1;
     offline = 0;
     memset(hit, 0, sizeof(hit));
-    CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3) == 2);
+    CHECK(octans_misiom_poll_all(NULL, h, 3, hit, r, 3, NULL, NULL) == 2);
     octans_merge_apply(&state, r, 2, 3000);
     CHECK(octans_merge_export(&state, v, 3) == 2);
     int old = !strcmp(v[0].id, "dev:39a5:misiomariespro") ? 0 : 1;
@@ -192,8 +221,8 @@ int main(void) {
     hid_only = 1;
     h[0] = (octans_hid_info_t){.vid=0x39A5,.pid=0x3D21,.usage_page=0xFF90,.usage=1,
         .input_len=64,.output_len=64,.path=L"aries",.group_key="aries@11111111"};
-    CHECK(!octans_misiom_poll_all(NULL,h,1,NULL,r,3));
-    CHECK(!octans_misiom_poll_all(NULL,h,OCTANS_MAX_HID_IFACES+1,hit,r,3));
+    CHECK(!octans_misiom_poll_all(NULL,h,1,NULL,r,3, NULL, NULL));
+    CHECK(!octans_misiom_poll_all(NULL,h,OCTANS_MAX_HID_IFACES+1,hit,r,3, NULL, NULL));
     CHECK(aries_control(h));
     h[0].pid++;
     CHECK(!aries_control(h));
@@ -206,25 +235,27 @@ int main(void) {
     h[0].is_system_exclusive=0;
     h[0].usage_page=0xFF02;
     memset(hit,0,sizeof(hit));
-    CHECK(!octans_misiom_poll_all(NULL,h,1,hit,r,3) && !writes && !hit[0]);
+    CHECK(!octans_misiom_poll_all(NULL,h,1,hit,r,3, NULL, NULL) && !writes && !hit[0]);
     h[0].usage_page=0xFF90;
-    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3)==1 && hit[0]);
+    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3, NULL, &audio)==1 && hit[0]);
+    CHECK(audio.complete && audio.count == 1 && !strcmp(audio.routes[0].id,first));
     CHECK(writes==1 && reads==4 && r[0].battery_percent==67 && !strcmp(first,r[0].stable_id));
     echo=1;
     memset(hit,0,sizeof(hit));
-    CHECK(!octans_misiom_poll_all(NULL,h,1,hit,r,3) && writes==2 && reads==8);
+    CHECK(!octans_misiom_poll_all(NULL,h,1,hit,r,3, NULL, NULL) && writes==2 && reads==8);
     hid_only=0;single=1;reverse=0;
     memset(hit,0,sizeof(hit));
-    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3)==1 && writes==2 && r[0].battery_percent==83);
+    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3, NULL, NULL)==1 && writes==2 && r[0].battery_percent==83);
     CHECK(!strcmp(first,r[0].stable_id));
     hid_only=1;
     h[0].vid=0x3A95;h[0].pid=0x3EE3;
     h[0].feature_len=64;h[0].num_feature_value_caps=1;
     wcscpy(h[0].path,L"bbbb-hid");
     memset(hit,0,sizeof(hit));
-    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3)==1 && writes==2 && r[0].battery_percent==52);
+    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3, NULL, NULL)==1 && writes==2 && r[0].battery_percent==52);
     CHECK(!wcscmp(r[0].name,L"Misiom Scorpio Base") && hit[0]);
     CHECK(opens==closes);
     printf("Misiom I/O: %d checks passed\n", checks);
     return 0;
 }
+#endif

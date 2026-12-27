@@ -122,6 +122,8 @@ struct octans_engine {
     uint8_t dead_wired_fails[OCTANS_MAX_DEVICES];
     size_t iface_count;
     octans_merge_state_t merge;
+    octans_misiom_inventory_t audio;
+    int ui_bound;
     int quit_requested;
     wchar_t ini_path[MAX_PATH];
     wchar_t devices_ini_path[MAX_PATH];
@@ -1245,12 +1247,82 @@ static int companion_added(const octans_engine_t *eng, const uint8_t *added,
     return 0;
 }
 
-/* Check both buses. A newly attached charging cable can change a receiver
- * card even if that receiver's own path hasn't changed. */
+enum { MISIOM_LEGACY = 1, MISIOM_INSTANCE = 2 };
+
+static void misiom_key(wchar_t *key, const octans_misiom_route_t *route, uint32_t hash) {
+    swprintf(key, 32, L"misiom:%04x:%04x:%08x", (unsigned)route->vid,
+             (unsigned)route->pid, (unsigned)hash);
+}
+
+/* Keep the first lone headset's name-based settings key. A persisted link
+ * only names the card. Transport selection always uses live PnP metadata. */
+static void misiom_identity(octans_engine_t *eng, octans_misiom_inventory_t *audio,
+                             octans_proto_reading_t *r) {
+    for (size_t j = 0; j < audio->count; ++j) {
+        octans_misiom_route_t *route = &audio->routes[j];
+        if (strcmp(route->id, r->stable_id)) continue;
+        int save = audio->complete && !eng->incomplete && r->valid && eng->ui_bound;
+        if (!route->identity) {
+            wchar_t model[16], instance[32], owner[32];
+            uint32_t hash = route->parent ? route->parent : route->control, linked = 0;
+            misiom_key(instance, route, hash);
+            if (GetPrivateProfileStructW(L"MisiomLinks", instance, &linked, sizeof(linked), eng->ini_path) &&
+                linked && (!route->parent || !route->control || linked == route->control)) {
+                hash = linked;
+                route->linked = route->parent && route->control;
+            } else if (route->parent && route->control) {
+                /* First run had only the control interface. */
+                misiom_key(instance, route, route->control);
+                if (GetPrivateProfileStructW(L"MisiomLinks", instance, &linked, sizeof(linked), eng->ini_path)) {
+                    if (linked == route->control) hash = linked;
+                    if (linked == route->parent) route->linked = 1;
+                }
+            }
+            misiom_key(instance, route, hash);
+            WideCharToMultiByte(CP_UTF8, 0, instance, -1, route->id, sizeof(route->id), NULL, NULL);
+            strcpy(r->stable_id, route->id);
+            strcpy(r->poll_group, route->id);
+            swprintf(model, ARRAYSIZE(model), L"%04x:%04x", (unsigned)r->vid, (unsigned)r->pid);
+            if (GetPrivateProfileStringW(L"MisiomOwner", model, L"", owner, ARRAYSIZE(owner), eng->ini_path)) {
+                route->identity = !wcscmp(owner, instance) ? MISIOM_LEGACY : MISIOM_INSTANCE;
+            } else if (save) {
+                route->identity = r->merge_by_stable_id ? MISIOM_INSTANCE : MISIOM_LEGACY;
+                route->save_owner = 1;
+            }
+        }
+        if (route->identity) r->merge_by_stable_id = route->identity == MISIOM_INSTANCE;
+        if (save && route->control && !route->linked) route->save_link = 1;
+        return;
+    }
+}
+
+/* Publish only successful readings after the interruptible scan has ended. */
+static void misiom_commit(octans_engine_t *eng, octans_misiom_inventory_t *audio) {
+    for (size_t j = 0; j < audio->count; ++j) {
+        octans_misiom_route_t *route = &audio->routes[j];
+        if (!route->save_owner && !route->save_link) continue;
+        uint32_t hash = (uint32_t)strtoul(strrchr(route->id, ':') + 1, NULL, 16);
+        wchar_t key[32], model[16];
+        if (route->save_link) {
+            uint32_t alt = route->parent && hash == route->control ? route->parent : route->control;
+            misiom_key(key, route, alt);
+            route->linked = !!WritePrivateProfileStructW(L"MisiomLinks", key, &hash, sizeof(hash), eng->ini_path);
+            route->save_link = 0;
+        }
+        if (route->save_owner) {
+            misiom_key(key, route, hash);
+            swprintf(model, ARRAYSIZE(model), L"%04x:%04x", (unsigned)route->vid, (unsigned)route->pid);
+            if (!WritePrivateProfileStringW(L"MisiomOwner", model,
+                    route->identity == MISIOM_LEGACY ? key : L"separate", eng->ini_path)) route->identity = 0;
+            route->save_owner = 0;
+        }
+    }
+}
+
 /* A timeout is not an unplug. Preserve the panel cache and manual pins even
  * after a complete inventory loses the last known path of a dual-mode device. */
 static int source_removed(const octans_engine_t *eng, const octans_device_slot_t *s,
-                          unsigned disconnected) {
+                          unsigned disconnected, const octans_misiom_inventory_t *audio) {
     /* A merged Windows Bluetooth reading can outlive its USB route.
      * A vendor HID Bluetooth path still belongs to the HID inventory. */
     if (s->view.conn == OCTANS_CONN_BLUETOOTH && !strncmp(s->last_stable_id, "bt:", 3)) return 0;
@@ -1259,20 +1331,41 @@ static int source_removed(const octans_engine_t *eng, const octans_device_slot_t
         const char *group = s->poll_group[bus];
         if (!*group) continue;
         known = 1;
-        if (!strcmp(group, "xinput")) {
+        if (!strncmp(group, "misiom:", 7)) {
+            if (!audio->complete) return 0;
+            for (size_t j = 0; j < audio->count; ++j)
+                if (!strcmp(group, audio->routes[j].id)) return 0;
+        } else if (!strcmp(group, "xinput")) {
             unsigned slot = s->poll_channel[bus];
             if (slot >= OCTANS_MAX_XINPUT_SLOTS || !(disconnected & (1u << slot))) return 0;
         } else {
-            for (size_t j = 0; j < eng->iface_count; ++j)
-                if (!strcmp(group, eng->ifaces[j].group_key)) return 0;
+            /* A transient failure to open a Switch collection prevents its
+             * normal grouping, but enumeration still provides the full path. */
+            uint64_t path = !strncmp(group, "swpro:", 6) ? strtoull(group + 6, NULL, 16) : 0;
+            const char *tag = strchr(group, '@');
+            for (size_t j = 0; j < eng->iface_count; ++j) {
+                const octans_hid_info_t *h = &eng->ifaces[j];
+                if (!strcmp(group, h->group_key) ||
+                    (path && octans_hotplug_path_key(h->path) == path)) return 0;
+                /* The parent tag may be absent for one enumeration. Do not
+                 * confuse two positively identified instances of one model. */
+                const char *other = strchr(h->group_key, '@');
+                if ((tag && !other && (size_t)(tag - group) == strlen(h->group_key) &&
+                     !strncmp(group, h->group_key, (size_t)(tag - group))) ||
+                    (!tag && other && (size_t)(other - h->group_key) == strlen(group) &&
+                     !strncmp(group, h->group_key, (size_t)(other - h->group_key)))) return 0;
+            }
         }
     }
     return known;
 }
 
+/* Check both buses. A newly attached charging cable can change a receiver
+ * card even if that receiver's own path hasn't changed. */
 static int affected_slot(const octans_engine_t *eng, const octans_device_slot_t *s,
                          const uint8_t *added) {
     if (s->view.conn == OCTANS_CONN_BLUETOOTH || !strcmp(s->poll_group[0], "xinput")) return 1;
+    if (s->view.source_removed && !strncmp(s->poll_group[0], "misiom:", 7)) return 1;
     for (unsigned bus = 0; bus < 2; ++bus) {
         const char *group = s->poll_group[bus];
         if (!*group) continue;
@@ -1736,10 +1829,15 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
 
     if (scan_invalid(eng)) goto interrupted;
     if (previewing) preview_live(eng, readings, rcount, &shown);
+    octans_misiom_inventory_t audio = {0};
     /* Misiom owns only the HID siblings of the same USB control device. */
-    if (rcount < 64)
-        rcount += octans_misiom_poll_all(schedule, eng->ifaces, eng->iface_count, group_hit,
-                                         readings + rcount, 64u - rcount);
+    if (rcount < 64) {
+        size_t n = octans_misiom_poll_all(schedule, eng->ifaces, eng->iface_count, group_hit,
+                                         readings + rcount, 64u - rcount, &eng->audio, &audio);
+        if (scan_invalid(eng)) goto interrupted;
+        for (size_t j = 0; j < n; ++j) misiom_identity(eng, &audio, &readings[rcount + j]);
+        rcount += n;
+    }
 
     if (previewing) preview_live(eng, readings, rcount, &shown);
     /* Family 2: Logitech HID++ */
@@ -2301,6 +2399,13 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
             octans_device_slot_t *s = &eng->merge.slots[i];
             if (!s->in_use) continue;
+            /* The absence of a full input report is not a controller disconnect. */
+            if (s->view.vid == 0x057E && s->view.pid == 0x2009 &&
+                !strncmp(s->poll_group[0], "swpro:", 6) &&
+                source_removed(eng, s, disconnected, &audio)) {
+                s->poll_deferred = 0;
+                s->drop_when_missing = 1;
+            }
             /* #276: a removed USB cable cannot be a sleeping wired mouse.
              * Only retire a missing path after a complete enumeration. */
             int cable = s->view.vid == 0x369B && s->view.pid == 0x0043 &&
@@ -2328,8 +2433,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         if (poll_session && (s->in_use || (previous_slots & (1u << i))))
             observe_cache(s, s->in_use ? "after" : "removed", now_ms);
 #endif
-        if (s->in_use && ((enumerate && !eng->incomplete) || !strcmp(s->poll_group[0], "xinput")) &&
-            source_removed(eng, s, disconnected))
+        /* Audio control interfaces are enumerated on regular polls too. */
+        if (s->in_use && ((!eng->incomplete && (enumerate || !strncmp(s->poll_group[0], "misiom:", 7))) ||
+                          !strcmp(s->poll_group[0], "xinput")) &&
+            source_removed(eng, s, disconnected, &audio))
             s->view.source_removed = 1;
         if (s->in_use && (!s->poll_deferred || s->poll_deferred == OCTANS_DEFER_QUIET))
             s->poll_due_ms = now_ms + interval_for(eng, s->view.id);
@@ -2342,6 +2449,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     if (poll_session) observe_poll_coverage(eng, readings, rcount, manual, force_rescan || hp_changed);
     observe_poll_end();
 #endif
+    if (audio.complete && !eng->incomplete && !scan_invalid(eng)) {
+        if (eng->ui_bound) misiom_commit(eng, &audio);
+        eng->audio = audio;
+    }
     if (discovery_due) eng->discovery_due_ms = now_ms + eng->cfg.poll_interval_ms;
     if (retry_missing || full || discovery_due) eng->startup_miss_count = 0;
     if (enumerate && !eng->incomplete) {
@@ -3032,8 +3143,8 @@ static void ops_request_quit(void *ctx) {
 }
 
 void octans_engine_bind_ui(octans_engine_t *eng, octans_backend_ops_t *out_ops) {
-    (void)eng;
     if (!out_ops) return;
+    if (eng) eng->ui_bound = 1;
     out_ops->request_refresh = ops_request_refresh;
     out_ops->set_pinned_device = ops_set_pinned_device;
     out_ops->set_device_alias = ops_set_device_alias;

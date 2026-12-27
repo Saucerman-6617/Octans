@@ -12,6 +12,7 @@ void PanelShutdown();
 /* App launch has no clicked icon. Negative coordinates request the default anchor. */
 void PanelShowDefault(int anchor_x, int anchor_y);
 void PanelOnTaskbarAvailable();
+const char *PanelStartupDevice(const UiState &st, bool (*visible)(const char *));
 
 /* Show or toggle floating panel anchored near (anchor_x, anchor_y) in physical screen px. */
 void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible = false,

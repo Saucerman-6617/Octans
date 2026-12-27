@@ -377,7 +377,8 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
         if (state<0) return -1;
         CHECK(cap>=362 && !dev->can_write);
         memset(b,0,362);
-        b[0]=0x30;
+        b[0]=state==0x3F ? 0x3F : 0x30;
+        if (state==0x3F) switch_state[dev->last_error-100]=-1; /* One simple report, then silence. */
         b[2]=(uint8_t)state;
         return 362;
     }
@@ -668,10 +669,10 @@ int __wrap_octans_proto_query_iface_ex(const proto_entry_t *p, const octans_hid_
     return 1;
 }
 
-size_t __wrap_octans_misiom_poll_all(const octans_merge_state_t *s, const octans_hid_info_t *h,
-                                     size_t count, int *hit, octans_proto_reading_t *r, size_t n) {
-    (void)s; (void)h; (void)count; (void)hit; (void)r; (void)n; return 0;
-}
+void scan_misiom_fixture(unsigned count, int failed);
+int scan_misiom_io_ok(void);
+void scan_misiom_errors(int parent, int read);
+void scan_misiom_reverse(int enabled);
 size_t __wrap_octans_airpods_poll(octans_proto_reading_t *r, size_t n, uint64_t now) {
     (void)r; (void)n; (void)now; return 0;
 }
@@ -2749,11 +2750,221 @@ static void test_switch_pro(void) {
     switch_state[1]=0x40;
     CHECK(!octans_engine_poll(eng,1));
     CHECK(octans_engine_get_devices(eng,v,2)==1 && !strcmp(id,v[0].id) && v[0].battery_percent==50);
+    scan_time=v[0].updated_ms;
+    for (int i=0; i<3; ++i) {
+        uint64_t previous=v[0].updated_ms;
+        scan_time+=16000;
+        switch_state[1]=i==0 ? 0x3F : -1;
+        if (i==2) {
+            devices[0].open_error=ERROR_ACCESS_DENIED;
+            strcpy(devices[0].group_key,"057e:2009");
+        }
+        CHECK(!octans_engine_poll_background(eng,i==2));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && !strcmp(id,v[0].id) &&
+              v[0].updated_ms==previous && v[0].battery_percent==50 &&
+              v[0].power_state==OCTANS_PWR_SLEEPING && !v[0].source_removed);
+        scan_time+=16000;
+        devices[0]=devices[1];
+        switch_state[1]=0x40;
+        CHECK(!octans_engine_poll_background(eng,i==2));
+        CHECK(octans_engine_get_devices(eng,v,2)==1 && !strcmp(id,v[0].id) &&
+              v[0].updated_ms==scan_time && v[0].power_state==OCTANS_PWR_DISCHARGING);
+    }
     switch_state[1]=-1;
+    scan_time+=300001;
     CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,v,2));
+    switch_state[1]=0x40;
+    CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,v,2)==1 &&
+          !strcmp(id,v[0].id) && v[0].updated_ms==scan_time);
+    devices[0]=saved[0];
+    partial=1;
+    CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,v,2)==1 &&
+          !strcmp(id,v[0].id) && !v[0].source_removed);
+    partial=0;
+    present=0;
+    CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,v,2));
+    scan_time=0;
     octans_engine_destroy(eng);
     memcpy(devices,saved,sizeof(saved));
     replay=0;
+}
+
+static void test_parent_tag_loss(void) {
+    octans_hid_info_t saved = devices[0];
+    size_t old_count = present;
+    int old_mouse = mouse;
+    octans_config_t cfg = {0};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    octans_device_view_t v;
+    present = 1;
+    mouse = 44;
+    devices[0] = (octans_hid_info_t){.vid=0x04F3,.pid=0x026E,.usage_page=10,.input_len=32,
+                                    .interface_num=1,.path=L"mouse",.product=L"EWEADN X23 Pro",
+                                    .group_key="vid_04f3&pid_026e@22222222"};
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, &v, 1) == 1);
+    mouse = -1;
+    devices[0].open_error = ERROR_ACCESS_DENIED;
+    devices[0].usage_page = devices[0].input_len = 0;
+    strcpy(devices[0].group_key, "vid_04f3&pid_026e");
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, &v, 1) == 1 &&
+          !v.source_removed && v.battery_percent == 44);
+    strcpy(devices[0].group_key, "vid_04f3&pid_026e@11111111");
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, &v, 1) == 1 && v.source_removed);
+    octans_engine_destroy(eng);
+    eng = octans_engine_create(&cfg);
+    devices[0].open_error = 0;
+    devices[0].usage_page = 10;
+    devices[0].input_len = 32;
+    mouse = 44;
+    strcpy(devices[0].group_key, "vid_04f3&pid_026e");
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, &v, 1) == 1);
+    mouse = -1;
+    devices[0].open_error = ERROR_ACCESS_DENIED;
+    strcpy(devices[0].group_key, "vid_04f3&pid_026e@22222222");
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, &v, 1) == 1 &&
+          !v.source_removed && v.battery_percent == 44);
+    mouse = old_mouse;
+    devices[0] = saved;
+    present = old_count;
+    octans_engine_destroy(eng);
+}
+
+static void test_misiom_presence(void) {
+    octans_hid_info_t saved[2];
+    memcpy(saved, devices, sizeof(saved));
+    size_t old_count = present;
+    octans_config_t cfg = {0};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    octans_device_view_t v[2] = {0};
+    scan_time = 1000000;
+    present = 0;
+    scan_misiom_fixture(1, 0);
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 83 &&
+          !v[0].source_removed);
+    char first[64];
+    strcpy(first, v[0].id);
+    /* The same control path cannot create a second card when its parent
+     * tag disappears while the current reading is still deferred. */
+    scan_misiom_errors(1, 0);
+    scan_time += 1000;
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 1 && !v[0].source_removed &&
+          v[0].updated_ms == 1000000);
+    scan_misiom_errors(1, 1);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          !v[0].source_removed && !strcmp(v[0].id, first) && v[0].updated_ms == 1000000);
+    scan_misiom_errors(0, 0);
+    scan_misiom_fixture(0, 1);
+    CHECK(!octans_engine_discover(eng, 0) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          !v[0].source_removed);
+    scan_misiom_fixture(0, 0);
+    int before = enumerations;
+    scan_time += 16000;
+    CHECK(!octans_engine_poll_background(eng, 0) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          before == enumerations && v[0].source_removed);
+    scan_misiom_fixture(2, 0);
+    present = 2;
+    devices[0] = (octans_hid_info_t){.vid=0x39A5,.pid=0x3D21,.group_key="aries@11111111",
+                                     .path=L"aaaa-hid",.feature_len=32};
+    devices[1] = (octans_hid_info_t){.vid=0x39A5,.pid=0x3D21,.group_key="aries@22222222",
+                                     .path=L"bbbb-hid",.feature_len=32};
+    CHECK(!octans_engine_poll(eng, 1));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 2 && !v[0].source_removed && !v[1].source_removed);
+    int a = !strcmp(first, v[0].id) ? 0 : 1;
+    CHECK(!strcmp(first, v[a].id) && v[a].battery_percent == 83 && v[1-a].battery_percent == 52);
+    char other[64];
+    strcpy(other, v[1-a].id);
+    for (int lost = 1; lost >= 0; --lost) {
+        scan_misiom_errors(lost, 0);
+        scan_time += 16000;
+        CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 2);
+        a = !strcmp(first, v[0].id) ? 0 : 1;
+        CHECK(!strcmp(first, v[a].id) && !strcmp(other, v[1-a].id) &&
+              !v[a].source_removed && !v[1-a].source_removed &&
+              v[a].updated_ms == scan_time && v[1-a].updated_ms == scan_time);
+    }
+    present = 1;
+    scan_misiom_fixture(1, 0);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 2);
+    for (int i=0; i<2; ++i) CHECK(v[i].source_removed == (strcmp(v[i].id, first) != 0));
+    /* Even with unavailable caps the known HID sibling is still present. */
+    scan_misiom_fixture(0, 0);
+    devices[0].open_error = ERROR_ACCESS_DENIED;
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 2);
+    a = !strcmp(first, v[0].id) ? 0 : 1;
+    CHECK(!v[a].source_removed && v[1-a].source_removed);
+    present = 0;
+    CHECK(!octans_engine_discover(eng, 0) && octans_engine_get_devices(eng, v, 2) == 2 &&
+          v[0].source_removed && v[1].source_removed);
+    scan_misiom_fixture(1, 0);
+    ++scan_time;
+    CHECK(!octans_engine_discover(eng, 0) && octans_engine_get_devices(eng, v, 2) == 2);
+    a = !strcmp(first, v[0].id) ? 0 : 1;
+    CHECK(!v[a].source_removed && v[a].updated_ms == scan_time && v[1-a].source_removed);
+    CHECK(scan_misiom_io_ok());
+    octans_engine_destroy(eng);
+
+    /* First sighting lacked a USB parent. Keep the learned association
+     * even across consecutive scans with an inaccessible HID sibling. */
+    eng = octans_engine_create(&cfg);
+    scan_misiom_errors(1, 0);
+    CHECK(!octans_engine_poll(eng, 1));
+    scan_misiom_errors(0, 0);
+    present = 1;
+    devices[0].open_error = 0;
+    CHECK(!octans_engine_poll(eng, 1));
+    scan_misiom_fixture(0, 0);
+    devices[0].open_error = ERROR_ACCESS_DENIED;
+    for (int i=0; i<2; ++i) {
+        CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 1 &&
+              !v[0].source_removed && v[0].battery_percent == 83);
+    }
+    octans_engine_destroy(eng);
+
+    /* A starts alone with the old name-based key. B must not steal it
+     * when only B is present at the next launch. */
+    octans_backend_ops_t ops = {0};
+    eng = octans_engine_create(&cfg);
+    octans_engine_bind_ui(eng, &ops);
+    scan_misiom_fixture(1, 0);
+    present = 0;
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          !strcmp(v[0].id, first));
+    CHECK(!ops.set_device_alias(eng, first, L"Aries A"));
+    devices[0] = devices[1];
+    present = 1;
+    scan_misiom_fixture(2, 0);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 2);
+    CHECK(!ops.set_device_alias(eng, other, L"Aries B"));
+    octans_engine_destroy(eng);
+    eng = octans_engine_create(&cfg);
+    octans_engine_bind_ui(eng, &ops);
+    scan_misiom_reverse(1);
+    scan_misiom_fixture(1, 0);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          !strcmp(v[0].id, other) && !wcscmp(v[0].name, L"Aries B"));
+    scan_misiom_fixture(2, 0);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 2);
+    a = !strcmp(first, v[0].id) ? 0 : 1;
+    CHECK(!wcscmp(v[a].name, L"Aries A") && !wcscmp(v[1-a].name, L"Aries B"));
+    scan_misiom_reverse(0);
+    octans_engine_destroy(eng);
+    eng = octans_engine_create(&cfg);
+    octans_engine_bind_ui(eng, &ops);
+    present = 0;
+    scan_misiom_fixture(1, 0);
+    scan_misiom_errors(1, 0);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          !strcmp(v[0].id, first) && !wcscmp(v[0].name, L"Aries A"));
+    scan_misiom_errors(0, 0);
+    CHECK(!octans_engine_poll(eng, 1) && octans_engine_get_devices(eng, v, 2) == 1 &&
+          !strcmp(v[0].id, first) && !wcscmp(v[0].name, L"Aries A"));
+    scan_misiom_fixture(0, 0);
+    scan_time = 0;
+    present = old_count;
+    memcpy(devices, saved, sizeof(saved));
+    octans_engine_destroy(eng);
 }
 
 static void test_qingyu_idle(const wchar_t *product) {
@@ -3120,6 +3331,7 @@ int main(void) {
     stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!stop) return 2;
     octans_hid_set_stop_event(stop);
+    scan_misiom_fixture(0, 0);
     test_routes();
     test_dispatch(ini);
     test_xinput_disconnect();
@@ -3132,6 +3344,8 @@ int main(void) {
     test_a7_dock();
     test_receiver_io();
     test_switch_pro();
+    test_misiom_presence();
+    test_parent_tag_loss();
     test_qingyu_idle(L"2.4G Wireless Receiver");
     test_qingyu_idle(L"T88-2.4G");
     test_puck_activity();

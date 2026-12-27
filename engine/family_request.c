@@ -8504,10 +8504,8 @@ static void init_reading_from_entry(const proto_entry_t *e,
      * Drop the card on a missed poll instead of retaining a stale percentage. */
     if (e->variant == VAR_INDEP_LEADJOY_XENO) r->drop_when_missing = 1;
     if (e->variant == VAR_INDEP_SWITCH_PRO && info->is_bluetooth &&
-        info->pid == 0x2009 && !strncmp(info->group_key, "swpro:", 6)) {
+        info->pid == 0x2009 && !strncmp(info->group_key, "swpro:", 6))
         r->merge_by_stable_id = 1;
-        r->drop_when_missing = 1;
-    }
     copy_ascii_to_wide(r->brand, 32, e->brand);
     if (e->variant == VAR_ROG_OMNI_RX || e->variant == VAR_ROG_OMNI_KB) {
         copy_ascii_to_wide(r->name, 64, e->name);

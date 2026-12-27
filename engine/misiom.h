@@ -42,9 +42,24 @@ int octans_misiom_parse_battery(const uint8_t *buf, size_t len, octans_proto_rea
 /* Compute instance-aware stable_id ("misiom:vid:pid:hash") so two identical headsets stay separate. */
 void octans_misiom_format_stable_id(uint16_t vid, uint16_t pid, const wchar_t *path, char *out, size_t cap);
 
+/* Keys match the scheduler, including control-only devices and deferred polls. */
+enum { OCTANS_MISIOM_MAX_GROUPS = 16 };
+typedef struct octans_misiom_route {
+    uint32_t control, parent;
+    uint16_t vid, pid;
+    uint8_t identity, linked, save_owner, save_link;
+    char id[sizeof("misiom:ffff:ffff:ffffffff")];
+} octans_misiom_route_t;
+typedef struct octans_misiom_inventory {
+    octans_misiom_route_t routes[OCTANS_MISIOM_MAX_GROUPS];
+    size_t count;
+    int complete;
+} octans_misiom_inventory_t;
+
 /* Poll all attached Misiom wireless headsets via CM_Get_Device_Interface_ListW + DeviceIoControl. */
 size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, const octans_hid_info_t *ifaces,
-                              size_t iface_count, int *hit, octans_proto_reading_t *out, size_t max_out);
+                              size_t iface_count, int *hit, octans_proto_reading_t *out, size_t max_out,
+                              const octans_misiom_inventory_t *previous, octans_misiom_inventory_t *inventory);
 
 #ifdef __cplusplus
 }

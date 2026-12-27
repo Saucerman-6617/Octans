@@ -1756,13 +1756,17 @@ void PreviewNebulaInk(const char *id, float amount) {
 
 void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
     if (id && *id) {
+        /* A mode change also pins the device. Reject the whole drop if it
+         * cannot get a pin, before saving a mode that hides the auto item. */
+        const bool pin = (fields & DISP_MODE) && !IsDevicePinned(g_state, id);
+        if (pin && g_state.pinned_count >= MAX_DEVICES) return;
         auto *entry = FindDisplay(id, true);
         if (!entry) return;
         if (fields & DISP_POSITION) SetTaskbarPositionTarget(id);
         entry->mask |= fields;
         CopyDisplayFields(entry->prefs, prefs, fields);
         StoreDisplay(*entry);
-        if ((fields & DISP_MODE) && !IsDevicePinned(g_state, id)) {
+        if (pin) {
             ActionTogglePinDevice(id);
             return;
         }

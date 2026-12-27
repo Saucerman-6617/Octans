@@ -2511,19 +2511,22 @@ void PanelOnStyleChanged() {
     }
 }
 
-// The startup panel predates the device list. Use actual capsules in pin order
-// so per-device overrides, mixed displays and tray-only pins are respected.
+// Prefer visible pins, then temporary capsules in arrival order. The final
+// layout can omit sleeping, excluded or overflowing devices on each display.
+const char *PanelStartupDevice(const UiState &st, bool (*visible)(const char *)) {
+    for (size_t i = 0; i < st.pinned_count; ++i)
+        if (visible(st.pinned_ids[i])) return st.pinned_ids[i];
+    for (size_t i = 0; i < st.auto_count; ++i)
+        if (visible(st.auto_entries[i].id)) return st.auto_entries[i].id;
+    return nullptr;
+}
+
 static bool BindStartupCapsule() {
-    const auto &st = GetState();
-    for (size_t i = 0; i < st.pinned_count; ++i) {
-        const char *id = st.pinned_ids[i];
-        if (!TaskbarShowsDevice(id)) continue;
-        snprintf(g_panel.taskbar_device, sizeof(g_panel.taskbar_device), "%s", id);
-        g_panel.from_taskbar = true;
-        return true;
-    }
-    // With no matching pins the standalone logo uses the normal default anchor.
-    return TaskbarShowsDevice("");
+    const char *id = PanelStartupDevice(GetState(), TaskbarShowsDevice);
+    if (!id) return TaskbarShowsDevice(""); // Standalone logo uses the default anchor.
+    snprintf(g_panel.taskbar_device, sizeof(g_panel.taskbar_device), "%s", id);
+    g_panel.from_taskbar = true;
+    return true;
 }
 
 static void DockPanelAfterScan() {

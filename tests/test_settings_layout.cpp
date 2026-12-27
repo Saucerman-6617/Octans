@@ -1,5 +1,6 @@
 // Standalone layout check linked against the built UI archive. No windows or config writes.
 #include "../ui/ui_settings_dlg.cpp"
+#include "../ui/ui_panel.h"
 #include <cstdio>
 #include <utility>
 
@@ -23,6 +24,10 @@ int main() {
     std::swap(views[0], views[3]);
     views[1].power_state = OCTANS_PWR_CHARGING;
     CHECK_AUTO(select() == 3 && idx[0] == 3 && idx[1] == 0 && idx[2] == 1);
+    auto all = [](const char *) { return true; };
+    auto only_a = [](const char *id) { return !strcmp(id, "a"); };
+    CHECK_AUTO(!PanelStartupDevice(st, [](const char *) { return false; }));
+    CHECK_AUTO(PanelStartupDevice(st, all) == st.auto_entries[0].id && st.auto_entries[0].id[0] == 'a');
     views[3].power_state = OCTANS_PWR_SLEEPING;
     CHECK_AUTO(select() == 3 && idx[0] == 3);
     st.hide_sleeping_capsules = true;
@@ -39,6 +44,8 @@ int main() {
     strcpy(st.pinned_ids[0], "b");
     strcpy(st.hidden_ids[0], "d");
     CHECK_AUTO(select() == 1 && idx[0] == 3 && !strcmp(st.pinned_ids[0], "b"));
+    CHECK_AUTO(PanelStartupDevice(st, all) == st.pinned_ids[0]);
+    CHECK_AUTO(PanelStartupDevice(st, only_a) == st.auto_entries[0].id);
     ActionToggleAutoTaskbar("a");
     CHECK_AUTO(!select() && !AutoTaskbarEnabled("a"));
     ActionToggleAutoTaskbar("a");
@@ -55,6 +62,18 @@ int main() {
     CHECK_AUTO(!select() && !st.auto_count);
     st.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
     CHECK_AUTO(select() == 2);
+    CHECK_AUTO(PanelStartupDevice(st, all) == st.auto_entries[0].id);
+    CHECK_AUTO(PanelStartupDevice(st, only_a) == st.auto_entries[1].id);
+    st.pinned_count = MAX_DEVICES;
+    SettingsState full{};
+    strcpy(full.id, "a");
+    ChangeMode(full, DISPLAY_MODE_TRAY_ONLY);
+    CHECK_AUTO(full.prefs.display_mode == DISPLAY_MODE_TASKBAR_ONLY && select() == 2);
+    auto moved = full.prefs;
+    moved.capsule_anchor = ANCHOR_CUSTOM;
+    ApplyDisplay("a", moved, DISP_MODE | DISP_POSITION | DISP_SCREEN);
+    CHECK_AUTO(DisplayFor("a").capsule_anchor != ANCHOR_CUSTOM && st.pinned_count == MAX_DEVICES);
+    st.pinned_count = 0;
     st.auto_taskbar = false;
     CHECK_AUTO(!select() && !st.auto_count && !st.pinned_count);
 #undef CHECK_AUTO

@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <cfgmgr32.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -178,14 +179,8 @@ static void extract_misiom_instance_key(const wchar_t *path, wchar_t *out, size_
     out[pos] = L'\0';
 }
 
-void octans_misiom_format_stable_id(uint16_t vid, uint16_t pid, const wchar_t *path, char *out, size_t cap) {
-    if (!out || cap == 0u) return;
-    wchar_t key[128];
-    extract_misiom_instance_key(path, key, ARRAYSIZE(key));
-    if (!key[0]) {
-        snprintf(out, cap, "misiom:%04x:%04x", (unsigned)vid, (unsigned)pid);
-        return;
-    }
+static uint32_t control_hash(const wchar_t *key) {
+    if (!key[0]) return 0;
     uint32_t hash = 2166136261u;
     for (size_t i = 0; key[i]; ++i) {
         hash ^= (uint32_t)(key[i] & 0xFFu);
@@ -196,7 +191,18 @@ void octans_misiom_format_stable_id(uint16_t vid, uint16_t pid, const wchar_t *p
             hash *= 16777619u;
         }
     }
-    snprintf(out, cap, "misiom:%04x:%04x:%08x", (unsigned)vid, (unsigned)pid, (unsigned)hash);
+    return hash;
+}
+
+void octans_misiom_format_stable_id(uint16_t vid, uint16_t pid, const wchar_t *path, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    wchar_t key[128];
+    extract_misiom_instance_key(path, key, ARRAYSIZE(key));
+    if (!key[0]) {
+        snprintf(out, cap, "misiom:%04x:%04x", (unsigned)vid, (unsigned)pid);
+        return;
+    }
+    snprintf(out, cap, "misiom:%04x:%04x:%08x", (unsigned)vid, (unsigned)pid, (unsigned)control_hash(key));
 }
 
 typedef struct misiom_path_entry {
@@ -236,20 +242,18 @@ static void add_group_path(misiom_group_t *g, int score, const wchar_t *path) {
     g->paths[insert_at].path[ARRAYSIZE(g->paths[insert_at].path) - 1u] = L'\0';
 }
 
-static void collect_candidates(const GUID *guid,
-                               int require_xmosctl,
-                               misiom_group_t *groups,
-                               size_t *group_count,
-                               size_t max_groups) {
+static int collect_candidates(const GUID *guid, int require_xmosctl,
+                              misiom_group_t *groups, size_t *group_count, size_t max_groups) {
     ULONG len_chars = 0;
     if (CM_Get_Device_Interface_List_SizeW(&len_chars, (LPGUID)guid, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS ||
-        len_chars <= 1u || len_chars > 32768u) {
-        return;
-    }
+        !len_chars || len_chars > 32768u) return 0;
+    if (len_chars == 1u) return 1;
+    int complete = 0;
     wchar_t *buf = (wchar_t *)calloc(len_chars, sizeof(wchar_t));
-    if (!buf) return;
+    if (!buf) return 0;
 
     if (CM_Get_Device_Interface_ListW((LPGUID)guid, NULL, buf, len_chars, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS) {
+        complete = 1;
         for (const wchar_t *p = buf; *p; p += wcslen(p) + 1u) {
             int mi = -1;
             const octans_misiom_device_t *dev = octans_misiom_match_device_path(p, require_xmosctl, &mi);
@@ -257,7 +261,7 @@ static void collect_candidates(const GUID *guid,
 
             wchar_t inst_key[128];
             extract_misiom_instance_key(p, inst_key, ARRAYSIZE(inst_key));
-            if (!inst_key[0]) continue;
+            if (!inst_key[0]) { complete = 0; continue; }
 
             char usb_group[64] = {0};
             octans_usb_interface_group(p, usb_group);
@@ -286,6 +290,7 @@ static void collect_candidates(const GUID *guid,
         }
     }
     free(buf);
+    return complete;
 }
 
 static int query_misiom_path(const wchar_t *path, octans_proto_reading_t *out) {
@@ -419,27 +424,58 @@ static void collect_hid_group(const octans_hid_info_t *h, misiom_group_t *groups
     }
 }
 
+/* The controller interface and USB parent may be enumerated independently.
+ * Reuse a key only on a common instance. Never use a cached parent to open
+ * or claim HID siblings: transport selection still requires live metadata. */
+static void identify_route(const misiom_group_t *g, const octans_misiom_inventory_t *previous,
+                           octans_misiom_route_t *route) {
+    const char *tag = strchr(g->usb_group, '@');
+    route->vid = g->dev->vid;
+    route->pid = g->dev->pid;
+    route->parent = tag ? (uint32_t)strtoul(tag + 1, NULL, 16) : 0;
+    route->control = control_hash(g->inst_key);
+    snprintf(route->id, sizeof(route->id), "misiom:%04x:%04x:%08x",
+             (unsigned)g->dev->vid, (unsigned)g->dev->pid,
+             (unsigned)(route->parent ? route->parent : route->control));
+    for (size_t j = 0; previous && j < previous->count; ++j) {
+        const octans_misiom_route_t *old = previous->routes + j;
+        if (route->vid != old->vid || route->pid != old->pid) continue;
+        if (route->parent && old->parent) {
+            if (route->parent != old->parent) continue;
+        } else if (!route->control || route->control != old->control) continue;
+        if (!route->control) route->control = old->control;
+        if (!route->parent) route->parent = old->parent;
+        route->identity = old->identity;
+        route->linked = old->linked && route->control == old->control && route->parent == old->parent;
+        strcpy(route->id, old->id);
+        break;
+    }
+}
+
 size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, const octans_hid_info_t *ifaces,
-                              size_t iface_count, int *hit, octans_proto_reading_t *out, size_t max_out) {
+                              size_t iface_count, int *hit, octans_proto_reading_t *out, size_t max_out,
+                              const octans_misiom_inventory_t *previous, octans_misiom_inventory_t *inventory) {
+    if (inventory) { inventory->count = 0; inventory->complete = 0; }
     if (!out || !max_out || (iface_count && (!ifaces || !hit)) ||
         iface_count > OCTANS_MAX_HID_IFACES || octans_hid_paused()) return 0;
-    misiom_group_t groups[16];
+    misiom_group_t groups[OCTANS_MISIOM_MAX_GROUPS];
     size_t group_count = 0;
-    collect_candidates(&kMisiomAudioInterfaceGuid, 1, groups, &group_count, ARRAYSIZE(groups));
-    collect_candidates(&kMisiomDeviceControlGuid, 0, groups, &group_count, ARRAYSIZE(groups));
+    int audio_ok = collect_candidates(&kMisiomAudioInterfaceGuid, 1, groups, &group_count, ARRAYSIZE(groups));
+    int control_ok = collect_candidates(&kMisiomDeviceControlGuid, 0, groups, &group_count, ARRAYSIZE(groups));
 
     for (size_t k = 0; k < iface_count; ++k)
         if (!hit[k]) collect_hid_group(&ifaces[k], groups, &group_count, ARRAYSIZE(groups));
 
     size_t count = 0;
-    for (size_t i = 0; i < group_count && count < max_out && !octans_hid_paused(); ++i) {
+    size_t i;
+    for (i = 0; i < group_count && count < max_out && !octans_hid_paused(); ++i) {
         const misiom_group_t *g = &groups[i];
         const octans_misiom_device_t *dev = g->dev;
-        char id[64];
-        const char *tag = strchr(g->usb_group, '@');
-        if (tag) snprintf(id, sizeof(id), "misiom:%04x:%04x:%.8s", dev->vid, dev->pid, tag + 1);
-        else if (g->path_count) octans_misiom_format_stable_id(dev->vid, dev->pid, g->paths[0].path, id, sizeof(id));
-        else continue;
+        octans_misiom_route_t route = {0};
+        identify_route(g, previous, &route);
+        const char *id = route.id;
+        /* Presence is independent of the query result and polling interval. */
+        if (inventory) inventory->routes[inventory->count++] = route;
         int same_model = 0;
         for (size_t k = 0; k < group_count; ++k)
             if (k != i && groups[k].dev == dev) { same_model = 1; break; }
@@ -479,6 +515,26 @@ size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, const octans
         /* Keep the legacy pin/alias key for a lone headset. */
         r.merge_by_stable_id = same_model;
         out[count++] = r;
+    }
+    if (!inventory) return count;
+    inventory->complete = audio_ok && control_ok && i == group_count &&
+                          inventory->count == group_count && group_count < ARRAYSIZE(groups);
+    /* Keep a known route while a sibling is still enumerated but its caps
+     * are missing. This is presence only, with no I/O or HID ownership. */
+    for (size_t j = 0; previous && inventory->complete && j < previous->count; ++j) {
+        const octans_misiom_route_t *old = &previous->routes[j];
+        size_t k = 0;
+        while (k < group_count && strcmp(inventory->routes[k].id, old->id)) ++k;
+        if (k < group_count) continue;
+        for (k = 0; k < iface_count; ++k) {
+            const octans_hid_info_t *h = &ifaces[k];
+            if (h->is_bluetooth || h->vid != old->vid || h->pid != old->pid) continue;
+            const char *parent = strchr(h->group_key, '@');
+            if (parent && old->parent && old->parent != strtoul(parent + 1, NULL, 16)) continue;
+            if (inventory->count == ARRAYSIZE(inventory->routes)) inventory->complete = 0;
+            else inventory->routes[inventory->count++] = *old;
+            break;
+        }
     }
     return count;
 }
