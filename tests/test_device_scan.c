@@ -99,6 +99,7 @@ static const uint8_t puck_data[][54] = {
         0x33,0xFD,0x21,0x0E,0xCF,0x52}
 };
 static int puck_packet, puck_index;
+static int switch_state[2];
 
 enum { ML7_LATE, ML7_EARLY, ML7_SILENT, ML7_UNPLUG, MIXED_LATE, MIXED_SILENT, MIXED_KB, FIXED_F1 };
 static int shared_case, shared_writes, shared_wait;
@@ -188,6 +189,14 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
+    if (devices[i].vid==0x057E) {
+        CHECK(!wr && rd);
+        dev->can_read=1;
+        dev->input_len=362;
+        dev->last_error=100+(path[wcslen(path)-1]==L'B');
+        ++opens;
+        return 0;
+    }
     if (sim25_mode) {
         if (sim25_mode == 1) CHECK(!wr && rd); /* Lingbao: strictly read-only passive open */
         int slot_idx = (!wcscmp(path, L"lb_usb") || !wcscmp(path, L"lt_usb")) ? 1 : 0;
@@ -363,6 +372,15 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (dev->input_len==362 && (dev->last_error==100 || dev->last_error==101)) {
+        int state=switch_state[dev->last_error-100];
+        if (state<0) return -1;
+        CHECK(cap>=362 && !dev->can_write);
+        memset(b,0,362);
+        b[0]=0x30;
+        b[2]=(uint8_t)state;
+        return 362;
+    }
     if (by_query) {
         if (dev->last_error==87) {
             CHECK(cap>=20 && !dev->can_write && ms>=1 && ms<=500);
@@ -2632,6 +2650,60 @@ static void test_rose_output(const wchar_t *ini) {
     replay = 0;
 }
 
+static void test_switch_pro(void) {
+    octans_hid_info_t saved[2];
+    memcpy(saved,devices,sizeof(saved));
+    octans_hid_info_t h={.vid=0x057E,.pid=0x2009,.usage_page=1,.usage=5,.is_bluetooth=1,
+        .interface_num=-1,.input_len=362,.output_len=49,.product=L"Wireless Gamepad",
+        .manufacturer=L"Nintendo",.path=L"hid#vid&0002057e_pid&2009#A"};
+    CHECK(octans_hid_group_switch_pro(&h));
+    devices[0]=h;
+    h.path[0]=L'H';
+    CHECK(octans_hid_group_switch_pro(&h) && !strcmp(h.group_key,devices[0].group_key));
+    h.path[wcslen(h.path)-1]=L'B';
+    CHECK(octans_hid_group_switch_pro(&h) && strcmp(h.group_key,devices[0].group_key));
+    devices[1]=h;
+    h.is_bluetooth=0;
+    CHECK(!octans_hid_group_switch_pro(&h));
+    h.is_bluetooth=1;
+    h.pid=0x2006;
+    CHECK(!octans_hid_group_switch_pro(&h));
+    octans_proto_reading_t r={.vid=0x057E,.pid=0x2009,.conn=OCTANS_CONN_BLUETOOTH};
+    uint8_t packet[49]={0x3f,0,0x60};
+    CHECK(!octans_proto_parse_indep(packet,49,VAR_INDEP_SWITCH_PRO,&r));
+    packet[0]=0x30;
+    CHECK(!octans_proto_parse_indep(packet,48,VAR_INDEP_SWITCH_PRO,&r));
+    packet[2]=0xa1;
+    CHECK(!octans_proto_parse_indep(packet,49,VAR_INDEP_SWITCH_PRO,&r));
+    r.pid=0x2006;
+    packet[2]=0x91;
+    CHECK(octans_proto_parse_indep(packet,3,VAR_INDEP_SWITCH_PRO,&r) && r.battery_percent==100);
+    replay=1;
+    present=2;
+    switch_state[0]=0x60;
+    switch_state[1]=0x91;
+    octans_config_t cfg={0};
+    octans_engine_t *eng=octans_engine_create(&cfg);
+    octans_device_view_t v[2]={0};
+    CHECK(!octans_engine_poll(eng,1));
+    CHECK(octans_engine_get_devices(eng,v,2)==2 && strcmp(v[0].id,v[1].id));
+    int a=v[0].battery_percent==75 ? 0 : 1;
+    CHECK(v[a].battery_percent==75 && v[a].is_estimated && v[a].power_state==OCTANS_PWR_DISCHARGING);
+    CHECK(v[1-a].battery_percent==-1 && !v[1-a].is_low_battery && v[1-a].power_state==OCTANS_PWR_CHARGING);
+    char id[sizeof(v[0].id)];
+    strcpy(id,v[1-a].id);
+    devices[0]=devices[1];
+    present=1;
+    switch_state[1]=0x40;
+    CHECK(!octans_engine_poll(eng,1));
+    CHECK(octans_engine_get_devices(eng,v,2)==1 && !strcmp(id,v[0].id) && v[0].battery_percent==50);
+    switch_state[1]=-1;
+    CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,v,2));
+    octans_engine_destroy(eng);
+    memcpy(devices,saved,sizeof(saved));
+    replay=0;
+}
+
 static void test_qingyu_idle(const wchar_t *product) {
     qy_queries = 0;
     octans_hid_info_t original[3];
@@ -3006,6 +3078,7 @@ int main(void) {
     test_rose_budsfeel();
     test_a7_dock();
     test_receiver_io();
+    test_switch_pro();
     test_qingyu_idle(L"2.4G Wireless Receiver");
     test_qingyu_idle(L"T88-2.4G");
     test_puck_activity();

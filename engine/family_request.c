@@ -6554,8 +6554,12 @@ int octans_proto_parse_indep(const uint8_t *buf,
         uint8_t hi = (buf[2] >> 4) & 0x0Fu;
         int chg = (hi & 0x01u) != 0;
         uint8_t step = (hi >> 1) & 0x07u;
-        out->battery_percent = (int8_t)(step * 25u > 100u ? 100u : step * 25u);
-        out->is_estimated = 1;
+        int pro = out->vid == 0x057E && out->pid == 0x2009 && out->conn == OCTANS_CONN_BLUETOOTH;
+        if (pro && (len < 49 || step > 4)) return 0;
+        /* The Pro jumps straight to the top bucket when plugged in, even
+         * from ~70%. Keep charge state without manufacturing a full sample. */
+        out->battery_percent = pro && chg && step == 4 ? -1 : (int8_t)(step > 4 ? 100 : step * 25);
+        out->is_estimated = out->battery_percent >= 0;
         out->power_state = chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
         out->valid = 1;
         return 1;
@@ -8499,6 +8503,11 @@ static void init_reading_from_entry(const proto_entry_t *e,
      * 4131:830A MI_03 disappear while only the 4131:8008 R20 receiver stays online.
      * Drop the card on a missed poll instead of retaining a stale percentage. */
     if (e->variant == VAR_INDEP_LEADJOY_XENO) r->drop_when_missing = 1;
+    if (e->variant == VAR_INDEP_SWITCH_PRO && info->is_bluetooth &&
+        info->pid == 0x2009 && !strncmp(info->group_key, "swpro:", 6)) {
+        r->merge_by_stable_id = 1;
+        r->drop_when_missing = 1;
+    }
     copy_ascii_to_wide(r->brand, 32, e->brand);
     if (e->variant == VAR_ROG_OMNI_RX || e->variant == VAR_ROG_OMNI_KB) {
         copy_ascii_to_wide(r->name, 64, e->name);
