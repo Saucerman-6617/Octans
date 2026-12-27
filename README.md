@@ -17,7 +17,7 @@
   ·
   <a href="README_EN.md">English</a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe"><b>国内高速下载</b></a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.31/Octans-Setup-v2.1.31.exe"><b>国内高速下载</b></a>
   ·
   <a href="https://github.com/s0ng1v/Octans/releases/latest"><b>GitHub Releases</b></a>
   ·
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe"><img alt="Download v2.1.30" src="https://img.shields.io/badge/download-v2.1.30-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.31/Octans-Setup-v2.1.31.exe"><img alt="Download v2.1.31" src="https://img.shields.io/badge/download-v2.1.31-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -59,16 +59,16 @@
 
 ## 下载与安装
 
-推荐直接下载安装程序 **`Octans-Setup-v2.1.30.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
+推荐直接下载安装程序 **`Octans-Setup-v2.1.31.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
 
 | 下载通道 | 说明 | 地址 |
 |---|---|---|
-| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.30.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
-| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.30.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
+| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.31.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.31/Octans-Setup-v2.1.31.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.31.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.31/Octans-Setup-v2.1.31.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
 > 部分 ATK 鼠标升级后可能需要重新固定到任务栏或托盘，并重新设置备注名。
 
-安装包 **2.64 MiB**（2,765,101 字节），主程序 **1,012 KiB**，CLI **392.5 KiB**。
+安装包 **2.64 MiB**（2,768,671 字节），主程序 **1,016 KiB**，CLI **397.5 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
@@ -106,7 +106,7 @@
 | **戴记严选 GM3323D / GM3324D Pro** | 2.4G 接收器，电量按 10% 分档显示 |
 | **机械师 Machenike / 雷神 ThundeRobot / 因科特 INCOTT / 攻击鲨 Attack Shark / 血手幽灵 Bloody / RK & Bytech 916** | 机械师 L8 MAX / **L7 Arctic · L7 Mix**、雷神 **ML903 星闪版** / ML7 (2.4G) / ML9 mini / X7s Pro·Max·Ultra；因科特 **G23 Pro** / G23 / G24 / Ghero / Zero；攻击鲨 G3 Pro / X11 / X3 / **X3 Max** / X6 / R1；血手幽灵 SG5 Pro 8K；**RK（Royal Kludge）/ ROYALAXE（御斧）R65 / RK987 / R87 Pro V2（2.4G）/ **ROYALAXE R87（25A7:2420）** / R98Pro V2 / M87**与 Bytech 916 平台键盘（VGN V98Pro V3 / V87 V2 / V108、GravaStar 等） |
 | **LunaFury** | LUNA33 EVO（2.4G，社区实测） |
-| **由刃 / 赛洛斯 / 雷柏 / ATK / VGN** | 破荒零 PONG ZERO、V12L / V12M / V12L Ultra / V12M Ultra / V6S / V8s / V10 / LX08、VT3S V2 / VT7S V2 / VT6 MAX 和多款 Air MAX V2、ATK 8K M、F1 V3 皮卡丘版（2.4G / 有线）、Falcon 3 Extreme+。部分新增连接方式待实测 |
+| **由刃 / 赛洛斯 / 雷柏 / ATK / VGN** | 破荒零 PONG ZERO、V12L / V12M / V12L Ultra / V12M Ultra / V6S / V8s / V10 / LX08、VT3S V2 / VT7S V2 / VT6 MAX 和多款 Air MAX V2、ATK 8K M、F1 V3 皮卡丘版（2.4G / 有线）、猎鹰 3 Falcon 3 Extreme（补充部分 2.4G 接收器批次）和 Extreme+。部分新增连接方式待实测 |
 | **竹林鸟 ZhuAudio** | ZG4 无线耳机（2.4G） |
 | **iLovbee / 弱水时砂 / 北通** | B75pro、iLovbee B98（2.4G）键盘、BudsFeel MK2 蓝牙耳机、浩天使耳机（左耳、右耳和充电仓分项电量）、鲲鹏 40 KP40A 手柄 |
 | **图阁 TOGAR / 惠普 HP** | **图阁 T9 / T9 2.0 / T9-TFT / T9 RGB** 键盘（有线）、**惠普工程师 1** 鼠标（2.4G） |
@@ -124,7 +124,7 @@
 ### 技术实现与极致轻量设计
 
 - **纯原生零依赖**：后端协议引擎采用纯 C11，界面采用 Win32 + Direct2D / DirectWrite 轻量软件渲染（彻底避免常驻加载 D3D11 / GPU 驱动模块，同时对非输入窗口解绑 IME 防止输入法 DLL 注入）；无 Electron / Chromium / WebView2 / .NET / `libstdc++` 运行时依赖。
-- **超小体积**：桌面主程序 `Octans.exe` 仅约 **1,012 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **392.5 KiB**。
+- **超小体积**：桌面主程序 `Octans.exe` 仅约 **1,016 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **397.5 KiB**。
 - **按需释放与零静态网络导入**：面板关闭后自动释放离屏缓冲并触发工作集回收；PE 导入表零网络 DLL 静态依赖，仅在检查或下载更新时按需动态加载 `winhttp.dll` 与 `bcrypt.dll` 并在完成后立即卸载。
 
 ### 目录结构
@@ -138,7 +138,7 @@ cli/        独立无头命令行工具（支持 list --json、test-rule、list-
 include/    后端与 UI 稳定 C ABI 头文件与版本定义
 assets/     Octans 品牌视觉资产与多分辨率图标
 installer/  Inno Setup 安装脚本与一键打包脚本
-tests/      协议解析、扫描回放、协议表匹配、多端去重、ABI、设置布局、低电量通知与更新器测试（12860 项检查）
+tests/      协议解析、扫描回放、协议表匹配、多端去重、ABI、设置布局、低电量通知与更新器测试（14111 项检查）
 ```
 
 ### 从源码构建
@@ -146,10 +146,10 @@ tests/      协议解析、扫描回放、协议表匹配、多端去重、ABI�
 需要 Windows 10/11 与 LLVM-MinGW (UCRT) 工具链（打包安装程序需 Inno Setup 6）：
 
 ```powershell
-# 一键编译命令行工具、运行 12860 项检查并构建 build\Octans.exe
+# 一键编译命令行工具、运行 14111 项检查并构建 build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.30.exe）
+# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.31.exe）
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # 单独编译并预览无硬件 UI Demo

@@ -1,9 +1,9 @@
 {
-  "version": "2.1.30",
-  "notes": "Octans v2.1.30 修复迈从 G87 在未运行官方驱动且无主动上报时读不到电量的问题（保留被动监听与休眠保护），并补充 VGN 猎鹰 3 Extreme+ 官方接收器接口及双模合并支持。部分批次待真机复测。",
-  "sha256": "F2A4736A82808B3D7F23B9467BFB736362EFD645862700DB623FCAC419F6BDC8",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.30/Octans-Setup-v2.1.30.exe",
+  "version": "2.1.31",
+  "notes": "Octans v2.1.31 修复部分 VGN 猎鹰 3 Extreme 无线接收器无法识别的问题，改善插线充电和唤醒后的双模显示。减少部分设备休眠后的多余查询和任务栏布局未变化时的内存整理。猎鹰新增接收器批次待真机复测。",
+  "sha256": "A8263BFDA45B90D8B279314DF4516FC1412A1010E187715A23CEE944E6BAB394",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.31/Octans-Setup-v2.1.31.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.31/Octans-Setup-v2.1.31.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
