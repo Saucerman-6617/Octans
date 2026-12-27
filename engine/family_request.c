@@ -5674,36 +5674,59 @@ static int falcon3_ldms(uint16_t pid) {
     return pid == 0x1A29u || pid == 0x1A2Au || pid == 0x102Eu || pid == 0x1037u;
 }
 
-static const uint8_t *vgn_ldms_payload(const uint8_t *buf, size_t len, const octans_proto_reading_t *out,
-                                       int vhub) {
-    if (!buf || len < 3u) return NULL;
-    if (out->vid == 0x391Du && falcon3_ldms(out->pid) && (out->pid != 0x1A29u || vhub)) {
-        /* WebHID strips the report ID. Accept only a complete vendor
-         * report followed by the same two-byte LDMS command. */
-        if ((len != 33u && len != 64u) || (buf[0] != 0xA1u && buf[0] != 0xA0u)) return NULL;
-        ++buf;
-    } else if (out->vid == 0x391Du && out->pid == 0x1A29u) {
-        if (len != 64u || buf[0] != 0xA1u) return NULL;
-        ++buf;
-    } else if (buf[0] == 0xA0u) {
-        if (len < 4u) return NULL;
-        ++buf;
-    }
-    return buf[0] == 2u ? buf : NULL;
-}
+struct ldms_query { int mi00; uint8_t command; };
 
 static int parse_vgn_ldms_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
-    if (!buf || !out || len < 3u) return 0;
-    const uint8_t *d = vgn_ldms_payload(buf, len, out, ctx && *(const int *)ctx);
-    if (!d || d[1] != 0x25u || d[2] == 0u || d[2] > 100u) return 0;
-    out->battery_percent = (int8_t)d[2];
-    out->power_state = OCTANS_PWR_DISCHARGING;
+    if (!buf || !out || !ctx || len < 3u) return 0;
+    const struct ldms_query *q = ctx;
+    int extreme = q->mi00 && out->vid == 0x391Du && out->pid == 0x1A2Au;
+    if (out->vid == 0x391Du && falcon3_ldms(out->pid)) {
+        if (q->mi00) {
+            if (len != 64u || buf[0] != 0xA1u) return 0;
+            if (out->pid == 0x1A2Au && buf[1] == 0x50u) {
+                if (!buf[2] && !buf[3]) {
+                    out->valid = 0;
+                    out->battery_percent = -1;
+                    out->asleep = 1;
+                    out->power_state = OCTANS_PWR_SLEEPING;
+                    return 1;
+                }
+                /* VHUB 5.0.0 main process probeLdms reads payload[7] and
+                 * payload[40]. Require both tagged fields as in rev 0125. */
+                if (memcmp(buf+2, (uint8_t[]){1,8,0x25,2,4,0x25}, 6) ||
+                    memcmp(buf+38, (uint8_t[]){2,4,0xB4}, 3) ||
+                    !buf[8] || buf[8] > 100u || buf[41] > 1u) return 0;
+                out->battery_percent = (int8_t)buf[8];
+                out->asleep = 0;
+                out->power_state = buf[41] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+                out->valid = 1;
+                return 1;
+            }
+        } else if ((len != 33u && len != 64u) || (buf[0] != 0xA1u && buf[0] != 0xA0u)) return 0;
+        ++buf;
+    } else if (buf[0] == 0xA0u) {
+        if (len < 4u) return 0;
+        ++buf;
+    }
+    if (!q->command || buf[0] != 2u || buf[1] != q->command) return 0;
+    if (q->command == 0xB4u) {
+        if (extreme && buf[2] > 1u) return 0;
+        if (buf[2] == 1u) out->power_state = OCTANS_PWR_CHARGING;
+        else if (extreme) out->power_state = OCTANS_PWR_DISCHARGING;
+        return 1;
+    }
+    if (!buf[2] || buf[2] > 100u) return 0;
+    out->battery_percent = (int8_t)buf[2];
+    out->power_state = extreme ? OCTANS_PWR_UNKNOWN : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
     return 1;
 }
 
 int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
-    return parse_vgn_ldms_reply(buf, len, NULL, out);
+    /* Preserve the legacy standalone parser defaults. Live queries always
+     * supply the actual interface so both receiver PIDs enforce A1 on MI_00. */
+    struct ldms_query q = {out && out->pid == 0x1A29u, 0x25u};
+    return parse_vgn_ldms_reply(buf, len, &q, out);
 }
 
 int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
@@ -7537,16 +7560,18 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     /* #274: Never bind Rapoo passive/push rows to oversized 513B OTA collections. */
     if (e->family == FAM_RAPOO_PUSH && info->input_len > 512u) return 0;
-    if (info->vid == 0x391Du && falcon3_ldms(info->pid) &&
-        !(info->pid == 0x1A29u && info->interface_num == 0)) {
-        /* VHUB 4.0.10 LdMsServe sends A0 separately from a 32-byte command.
-         * Input also carries longer reports (status[40], DPI[7..56]).
-         * Win32 counts the report ID in each direction independently. */
-        if (pid != info->pid || e->variant != VAR_INDEP_VGN_LDMS || info->open_error ||
-            info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
-            info->feature_len || (info->input_len != 33 && info->input_len != 64) ||
-            (info->output_len != 33 && info->output_len != info->input_len) ||
-            !wstr_contains_ascii_nocase(info->path, "mi_01&col01#")) return 0;
+    if (info->vid == 0x391Du && falcon3_ldms(info->pid)) {
+        /* VHUB 5.0.0 lists MI_01 Col01 but dispatches by collection usage.
+         * The 1A2A rev 0125 trace puts FFA0:0002 on MI_00 with FF15 and the mouse. */
+        if (vid != info->vid || pid != info->pid || e->variant != VAR_INDEP_VGN_LDMS || info->open_error ||
+            info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
+            e->interface_num != info->interface_num || up != 0xFFA0 || u != 2 ||
+            info->usage_page != up || info->usage != u) return 0;
+        if (info->interface_num == 0)
+            return (pid == 0x1A29u || pid == 0x1A2Au) && info->input_len == 64 && info->output_len == 64;
+        return info->interface_num == 1 && (info->input_len == 33 || info->input_len == 64) &&
+               (info->output_len == 33 || info->output_len == info->input_len) &&
+               wstr_contains_ascii_nocase(info->path, "mi_01&col01#");
     }
     /* The Cetra audio and vendor collections must never fall through
      * to the generic ASUS keyboard/mouse rows. */
@@ -7653,7 +7678,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->usage_page != 0xFF00u || info->usage != 2u || !rapoo_push_length(info->pid, info->input_len) ||
          (octans_rapoo_model_pid(info->pid) && (info->output_len != 19u || info->feature_len)))) return 0;
     if (e->variant == VAR_SCYROX_CARD || e->variant == VAR_ATK_COMPX_8K ||
-        e->variant == VAR_INDEP_VGN_KC2 || (e->variant == VAR_INDEP_VGN_LDMS && pid == 0x1A29u && e->interface_num == 0)) {
+        e->variant == VAR_INDEP_VGN_KC2) {
         uint16_t size = e->variant == VAR_ATK_COMPX_8K ? 17u : 64u;
         if (info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
             info->input_len != size || info->output_len != size) return 0;
@@ -10855,6 +10880,47 @@ static int direwolf3_heartbeat(octans_hid_dev_t *dev, octans_proto_reading_t *ou
     }
 }
 
+/* Falcon 3 Extreme rev 0125. Preserve a complete unsolicited status on the
+ * freshly opened handle, but discard queued command replies before writing.
+ * Each query has one deadline even when other VHUB traffic is interleaved. */
+static int query_falcon3_extreme(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    if (!dev->can_read || dev->input_len != 64 || dev->output_len != 64 || dev->feature_len) return 0;
+    uint8_t req[64] = {0xA0, 2}, resp[64];
+    const uint8_t commands[] = {0, 0x25, 0xB4};
+    for (size_t i = 0; i < sizeof(commands); ++i) {
+        struct ldms_query q = {1, commands[i]};
+        if (q.command) {
+            if (q.command == 0xB4 && octans_hid_wait(NULL, 25u) != WAIT_TIMEOUT) break;
+            req[2] = q.command;
+            if (octans_hid_write_output_intr_only(dev, req, sizeof(req)) != 0) break;
+        }
+        uint32_t wait = q.command ? 500u : 8u;
+        ULONGLONG deadline = GetTickCount64() + wait;
+        for (int j = 0; j < 32; ++j) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), wait);
+            if (n < 0) return out->valid || out->asleep;
+            if (!n) break;
+            if (!q.command) {
+                /* Only complete unsolicited status records qualify here.
+                 * A wake may already be queued behind a sleep or vice versa. */
+                parse_vgn_ldms_reply(resp, (size_t)n, &q, out);
+                wait = 1u;
+                continue;
+            }
+            if (parse_vgn_ldms_reply(resp, (size_t)n, &q, out)) {
+                if (resp[1] == 0x50) return 1;
+                break;
+            }
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            wait = (uint32_t)(deadline - now);
+        }
+        if (!q.command && (out->valid || out->asleep)) return 1;
+        if (q.command && !out->valid) break;
+    }
+    return out->valid;
+}
+
 static int run_feature_or_output_live(const proto_entry_t *e,
                                       const octans_hid_info_t *info,
                                       const octans_hid_info_t *all_ifaces,
@@ -10876,6 +10942,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         return 0;
     }
 
+    if (e->variant == VAR_INDEP_VGN_LDMS && info->vid == 0x391D &&
+        info->pid == 0x1A2A && info->interface_num == 0) {
+        int ok = query_falcon3_extreme(&dev, out);
+        octans_hid_close(&dev);
+        return ok;
+    }
     if (e->flags & PROTO_F_DRAIN_FIRST) {
         octans_hid_drain(&dev, 32);
     }
@@ -13124,22 +13196,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             }
         } else if (e->variant == VAR_INDEP_VGN_LDMS && dev.output_len >= 4u && dev.can_read) {
             size_t olen = (dev.output_len <= sizeof(req)) ? dev.output_len : 33u;
-            req[0] = 0xA0u; req[1] = 0x02u; req[2] = 0x25u;
-            int vhub = info->interface_num == 1 && info->vid == 0x391D && falcon3_ldms(info->pid);
-            ok = hid_query_out_ctx(&dev, req, olen, 6, 180u, -3, parse_vgn_ldms_reply, &vhub, out);
-            if (ok) {
-                req[2] = 0xB4u;
-                if (hid_write_intr_or_out(&dev, req, olen) == 0) {
-                    for (int t = 0; t < 4; ++t) {
-                        int n = octans_hid_read_input(&dev, resp, sizeof(resp), 120u);
-                        if (n <= 0) break;
-                        const uint8_t *d = vgn_ldms_payload(resp, (size_t)n, out, vhub);
-                        if (d && d[1] == 0xB4u) {
-                            if (d[2] == 1u) out->power_state = OCTANS_PWR_CHARGING;
-                            break;
-                        }
-                    }
-                }
+            struct ldms_query q = {info->interface_num == 0, 0x25u};
+            req[0] = 0xA0u; req[1] = 0x02u; req[2] = q.command;
+            ok = hid_query_out_ctx(&dev, req, olen, 6, 180u, -3, parse_vgn_ldms_reply, &q, out);
+            if (ok && out->valid) {
+                req[2] = q.command = 0xB4u;
+                (void)hid_query_out_ctx(&dev, req, olen, 4, 120u, -3, parse_vgn_ldms_reply, &q, out);
             }
         } else if (e->variant == VAR_INDEP_AULA_SC580 && dev.feature_len >= 33u) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 33u;

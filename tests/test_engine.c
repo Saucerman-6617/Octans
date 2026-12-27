@@ -15839,6 +15839,48 @@ static void test_falcon_3_receiver(void) {
     ASSERT_EQ_INT(95, r.battery_percent);
     frame[3] = 0;
     ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 64, &r));
+
+    /* Extreme (not Extreme+), rev 0125. Only one of the seven collections
+     * in the reconnect trace carries A0 OUT / A1 IN. No ColXX was logged. */
+    const octans_hid_info_t rx = {.vid=0x391D, .pid=0x1A2A, .version=0x0125,
+        .interface_num=0, .usage_page=0xFFA0, .usage=2, .input_len=64, .output_len=64,
+        .manufacturer=L"Geek Yanxuan", .product=L"Falcon 3 Extreme"};
+    static const struct { int mi, up, usage, in, out, feat, exclusive; } caps[] = {
+        {1,0xFF13,1,62,62,62,0}, {0,0xFF15,1,64,64,64,0}, {1,0xFF14,1,64,64,0,0},
+        {0,0xFFA0,2,64,64,0,0}, {2,0x000C,1,6,0,0,0}, {2,1,6,7,2,0,1}, {0,1,2,8,0,0,1}
+    };
+    for (size_t i=0; i<ARRAYSIZE(caps); ++i) {
+        info=rx;
+        info.interface_num=caps[i].mi;
+        info.usage_page=caps[i].up; info.usage=caps[i].usage;
+        info.input_len=caps[i].in; info.output_len=caps[i].out;
+        info.feature_len=caps[i].feat; info.is_system_exclusive=caps[i].exclusive;
+        int hits=0;
+        for (size_t j=0; j<g_protocols_count; ++j) {
+            const proto_entry_t *e=g_protocols+j;
+            if (!octans_proto_matches_iface(e,&info)) continue;
+            ++hits;
+            ASSERT_EQ_INT(VAR_INDEP_VGN_LDMS,e->variant);
+            ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G,e->conn);
+            ASSERT_TRUE(!strcmp("VGN Falcon 3 Extreme",e->name));
+        }
+        ASSERT_EQ_INT(i==3,hits);
+        ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+    }
+    info=rx; info.open_error=5;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
+    info=rx; info.is_bluetooth=1;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
+    info=rx; info.is_system_exclusive=1;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
+    info=rx; info.feature_len=64;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
+    info=rx; info.input_len=33;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
+    info=rx; info.output_len=33;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
+    info=rx; info.pid=0x102E;
+    ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&info));
 }
 
 static void test_vxe_r1_wireless_wired_and_merge(void) {

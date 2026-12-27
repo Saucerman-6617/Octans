@@ -68,9 +68,17 @@ typedef struct octans_barracuda_receiver {
     int weak_seen;
 } octans_barracuda_receiver_t;
 
+/* Outlives an expired card, never a confirmed removal of its receiver. */
+typedef struct {
+    uint64_t due_ms;
+    char group[64];
+    uint16_t channel, protocol;
+} silent_receiver_t;
+
 typedef struct {
     char id[64];
     uint32_t interval_ms;
+    silent_receiver_t silent;
 } device_interval_t;
 
 typedef struct rose_sample {
@@ -411,6 +419,9 @@ int octans_engine_set_poll_interval_ms(octans_engine_t *eng, uint32_t poll_inter
     eng->cfg.poll_interval_ms = octans_normalize_poll_interval_ms(poll_interval_ms);
     uint64_t now = GetTickCount64();
     eng->discovery_due_ms = now + eng->cfg.poll_interval_ms;
+    for (size_t i = 0; i < eng->interval_count; ++i)
+        if (eng->intervals[i].interval_ms <= eng->cfg.poll_interval_ms)
+            eng->intervals[i].silent = (silent_receiver_t){0};
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
         if (s->in_use) s->poll_due_ms = now + interval_for(eng, s->view.id);
@@ -499,9 +510,31 @@ int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms) {
         int seconds = _wtoi(value);
         if (seconds < 15 || seconds > 300 || !*row ||
             !WideCharToMultiByte(CP_UTF8, 0, row, -1, entries[count].id, 64, NULL, NULL)) continue;
-        entries[count++].interval_ms = (uint32_t)seconds * 1000u;
+        /* GetPrivateProfileSection can return duplicate keys. Keep the
+         * first value, as interval_for does, with just one deadline. */
+        size_t i = 0;
+        while (i < count && strcmp(entries[i].id, entries[count].id)) ++i;
+        if (i < count) continue;
+        device_interval_t *entry = &entries[count++];
+        entry->interval_ms = (uint32_t)seconds * 1000u;
+        /* Follow the ID across INI reordering. A changed custom interval
+         * starts at reload time, just like the schedule of a live card. */
+        for (size_t j = 0; j < eng->interval_count; ++j) {
+            const device_interval_t *old = &eng->intervals[j];
+            if (!old->silent.due_ms || entry->interval_ms <= eng->cfg.poll_interval_ms ||
+                strcmp(old->id, entry->id)) continue;
+            entry->silent = old->silent;
+            if (old->interval_ms != entry->interval_ms)
+                entry->silent.due_ms = now_ms + entry->interval_ms;
+            break;
+        }
     }
-    if (count == eng->interval_count && !memcmp(entries, eng->intervals, count * sizeof(*entries))) return mode_changed;
+    if (count == eng->interval_count) {
+        size_t i = 0;
+        while (i < count && entries[i].interval_ms == eng->intervals[i].interval_ms &&
+               !strcmp(entries[i].id, eng->intervals[i].id)) ++i;
+        if (i == count) return mode_changed;
+    }
     uint32_t previous[OCTANS_MAX_DEVICES];
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i)
         previous[i] = interval_for(eng, eng->merge.slots[i].view.id);
@@ -525,6 +558,10 @@ int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms) {
 uint64_t octans_engine_next_poll(const octans_engine_t *eng, uint64_t fallback_ms) {
     if (!eng) return fallback_ms;
     uint64_t next = eng->discovery_due_ms ? eng->discovery_due_ms : fallback_ms;
+    for (size_t i = 0; i < eng->interval_count; ++i) {
+        uint64_t due = eng->intervals[i].silent.due_ms;
+        if (due && due < next) next = due;
+    }
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         const octans_device_slot_t *s = &eng->merge.slots[i];
         if (s->in_use && s->poll_due_ms && s->poll_due_ms < next) next = s->poll_due_ms;
@@ -1138,18 +1175,23 @@ void octans_engine_note_arrival(octans_engine_t *eng, const wchar_t *path) {
     ReleaseSRWLockExclusive(&eng->arrival_lock);
 }
 
+/* Missing siblings in an incomplete inventory can change a known group's
+ * signature. Refresh its handles, but keep the silent receiver's deadline
+ * unless Windows also reported a real arrival. */
+enum { RECEIVER_ADDED = 1, PARTIAL_CHANGE };
+
 /* Windows can reuse the same paths on rapid reconnection. Invalidate
  * only the group which actually arrived, including its sibling collections.
  * Keep the hints through aborted enumeration, up to a committed snapshot. */
 static void mark_arrivals(octans_engine_t *eng, uint8_t *added) {
     AcquireSRWLockShared(&eng->arrival_lock);
     for (size_t i = 0; eng->arrival_count && i < eng->iface_count; ++i) {
-        if (added[i]) continue;
+        if (added[i] == RECEIVER_ADDED) continue;
         uint64_t key = octans_hotplug_path_key(eng->ifaces[i].path);
         for (size_t j = 0; j < eng->arrival_count; ++j) {
             if (eng->arrivals[j] != key) continue;
             for (size_t k = 0; k < eng->iface_count; ++k)
-                if (!strcmp(eng->ifaces[i].group_key, eng->ifaces[k].group_key)) added[k] = 1;
+                if (!strcmp(eng->ifaces[i].group_key, eng->ifaces[k].group_key)) added[k] = RECEIVER_ADDED;
             break;
         }
     }
@@ -1160,6 +1202,46 @@ static int topology_contains(const octans_engine_t *eng, uint64_t group, uint64_
     for (size_t j = 0; j < eng->topology_count; ++j)
         if (eng->topology[j].group == group && (!signature || eng->topology[j].signature == signature))
             return 1;
+    return 0;
+}
+
+static unsigned receiver_channel(const octans_hid_info_t *h) {
+    return h->vid == 0x0B05u && h->pid == 0x1ACEu ? h->usage_page : 0;
+}
+
+/* Compare the whole model, including '+' and edition names. Only trim
+ * transport and category labels used by the wired/radio table entries. */
+static size_t companion_model_length(const char *name) {
+    static const char *const suffixes[] = {" (Wired)", " (USB)", " Mouse", " Headset", " Wireless"};
+    size_t len = strlen(name);
+    for (size_t i = 0; i < ARRAYSIZE(suffixes); ++i) {
+        size_t n = strlen(suffixes[i]);
+        if (len > n && !_strnicmp(name + len - n, suffixes[i], n)) len -= n;
+    }
+    return len;
+}
+
+static int companion_added(const octans_engine_t *eng, const uint8_t *added,
+                           uint16_t vid, uint16_t pid, uint16_t expired_protocol) {
+    for (size_t k = 0; k < eng->iface_count; ++k) {
+        const octans_hid_info_t *h = &eng->ifaces[k];
+        if (!added[k] || (expired_protocol && added[k] == PARTIAL_CHANGE)) continue;
+        int role = octans_vxe_compx_role(vid, pid);
+        if (role && role == -octans_vxe_compx_role(h->vid, h->pid)) return 1;
+        if (vid != h->vid || pid == h->pid) continue;
+        if (!expired_protocol) return 1; /* Preserve live-card discovery. */
+        /* A different receiver from the same vendor must not wake a
+         * silent one. Require a matching wired model and collection. */
+        const proto_entry_t *radio = &g_protocols[expired_protocol-1];
+        size_t len = companion_model_length(radio->name);
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            const proto_entry_t *usb = &g_protocols[i];
+            if (usb->conn == OCTANS_CONN_WIRED && usb->kind == radio->kind &&
+                octans_dec16(usb->pid, 2) == h->pid && len == companion_model_length(usb->name) &&
+                !_strnicmp(usb->name, radio->name, len) &&
+                octans_proto_matches_iface(usb, h)) return 1;
+        }
+    }
     return 0;
 }
 
@@ -1179,19 +1261,108 @@ static int affected_slot(const octans_engine_t *eng, const octans_device_slot_t 
             if (added[k]) return 1;
         } else if (topology_contains(eng, octans_history_view(group), 0)) return 1;
     }
-    for (size_t k = 0; k < eng->iface_count; ++k) {
-        const octans_hid_info_t *h = &eng->ifaces[k];
-        if (!added[k]) continue;
-        if (s->view.vid == h->vid && s->view.pid != h->pid) return 1;
-        int role = octans_vxe_compx_role(s->view.vid, s->view.pid);
-        if (role && role == -octans_vxe_compx_role(h->vid, h->pid)) return 1;
+    return companion_added(eng, added, s->view.vid, s->view.pid, 0);
+}
+
+static int same_receiver(const silent_receiver_t *rx, const octans_hid_info_t *h) {
+    return rx->channel == receiver_channel(h) && !strcmp(rx->group, h->group_key);
+}
+
+/* SetupDi can finish successfully while one sibling denies access to its
+ * caps. Keep the last complete signature for an expired receiver so that
+ * neither losing nor recovering that metadata cancels its interval. */
+static int keep_silent_signature(const octans_engine_t *eng, const char *group,
+                                 uint64_t key, uint64_t *signature) {
+    size_t k = 0;
+    for (; k < eng->interval_count; ++k) {
+        const silent_receiver_t *rx = &eng->intervals[k].silent;
+        if (rx->due_ms && !strcmp(group, rx->group)) break;
+    }
+    if (k == eng->interval_count) return 0;
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *h = &eng->ifaces[i];
+        if ((h->open_error || !h->usage_page) && !strcmp(group, h->group_key)) {
+            for (size_t j = 0; j < eng->topology_count; ++j) {
+                if (eng->topology[j].group != key) continue;
+                *signature = eng->topology[j].signature;
+                return 1;
+            }
+        }
     }
     return 0;
 }
 
+static int independent_radio(const octans_engine_t *eng, const octans_device_slot_t *s) {
+    if (!s->last_valid_ms || s->drop_when_missing || !s->view.query_selectable ||
+        (eng->incomplete && s->view.kind == OCTANS_DEV_KEYBOARD) ||
+        !s->poll_protocol[0] || !s->poll_group[0][0] ||
+        (s->view.conn != OCTANS_CONN_DONGLE_24G && s->view.conn != OCTANS_CONN_NEARLINK)) return 0;
+    const proto_entry_t *p = &g_protocols[s->poll_protocol[0]-1];
+    if (octans_proto_entry_is_read_only(p) || p->variant == VAR_KB_WOB_RAINY75V2) return 0;
+    /* A guarded keyboard needs its next activity window, even if its
+     * last reading has expired. The key collection can be a sibling. */
+    for (size_t i = 0; i < eng->iface_count; ++i)
+        if (!strcmp(s->poll_group[0], eng->ifaces[i].group_key) &&
+            octans_proto_is_write_wake_receiver(&eng->ifaces[i])) return 0;
+    return 1;
+}
+
+/* Keep only the deadline of a confirmed, independently queried radio.
+ * Never keep a card, infer a protocol from a VID/PID or bypass discovery
+ * on a replacement. Commit alongside the completed merge, not during I/O. */
+static void update_silent_receivers(octans_engine_t *eng, uint32_t previous_slots,
+                                    const uint8_t *added, const uint8_t *query, uint64_t now) {
+    for (size_t i = 0; i < eng->interval_count; ++i) {
+        device_interval_t *entry = &eng->intervals[i];
+        if (entry->interval_ms <= eng->cfg.poll_interval_ms) continue;
+        silent_receiver_t *rx = &entry->silent;
+        for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
+            const octans_device_slot_t *s = &eng->merge.slots[k];
+            if (s->in_use || !(previous_slots & (1u << k)) ||
+                strcmp(s->view.id, entry->id) || !independent_radio(eng, s)) continue;
+            memcpy(rx->group, s->poll_group[0], sizeof(rx->group));
+            rx->channel = s->poll_channel[0];
+            rx->protocol = s->poll_protocol[0];
+            rx->due_ms = now + entry->interval_ms;
+        }
+        if (!rx->due_ms) continue;
+        /* A new reading (including a USB merge or different pairing) owns
+         * its schedule immediately. Never defer another card on its behalf. */
+        for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
+            const octans_device_slot_t *s = &eng->merge.slots[k];
+            if (s->in_use && ((s->view.conn == OCTANS_CONN_WIRED && !strcmp(s->view.id, entry->id)) ||
+                (s->poll_channel[0] == rx->channel && !strcmp(s->poll_group[0], rx->group)) ||
+                (s->poll_channel[1] == rx->channel && !strcmp(s->poll_group[1], rx->group)))) {
+                *rx = (silent_receiver_t){0};
+                break;
+            }
+        }
+        if (!rx->due_ms) continue;
+        int incomplete = eng->incomplete;
+        size_t j = 0;
+        while (j < eng->iface_count) {
+            const octans_hid_info_t *h = &eng->ifaces[j];
+            if (same_receiver(rx, h)) {
+                if (added[j] == RECEIVER_ADDED || (!eng->incomplete && !eng->metadata_pending) ||
+                    octans_proto_matches_iface(&g_protocols[rx->protocol-1], h)) break;
+                incomplete = 1;
+            }
+            ++j;
+        }
+        if (j == eng->iface_count) {
+            if (!incomplete) *rx = (silent_receiver_t){0};
+            else if (rx->due_ms <= now) rx->due_ms = now + OCTANS_MIN_POLL_INTERVAL_MS;
+        } else if (added[j] == RECEIVER_ADDED) {
+            *rx = (silent_receiver_t){0};
+        } else if (query[j]) {
+            rx->due_ms = now + entry->interval_ms;
+        }
+    }
+}
+
 static uint64_t matched_view(const octans_engine_t *eng, size_t index) {
     const octans_hid_info_t *h = eng->ifaces+index;
-    unsigned channel = h->vid == 0x0B05u && h->pid == 0x1ACEu ? h->usage_page : 0;
+    unsigned channel = receiver_channel(h);
     for (size_t j = 0; j < OCTANS_MAX_DEVICES; ++j) {
         const octans_device_slot_t *s = &eng->merge.slots[j];
         if (!s->in_use || s->poll_deferred) continue;
@@ -1236,6 +1407,42 @@ static void read_rose(octans_engine_t *eng, rose_sample_t *s, uint64_t address, 
     r->battery_right = s->levels.right;
     r->battery_case = s->levels.box;
     r->battery_parts = 1;
+}
+
+/* A Falcon that was asleep while charging may first report on its receiver
+ * between two scheduled USB polls. Consume that fresh reading without
+ * polling again. A second unit or an incomplete inventory is ambiguous. */
+static void accept_falcon_wake(octans_engine_t *eng, const octans_proto_reading_t *r) {
+    if (r->vid != 0x391D || r->pid != 0x1A2A || eng->incomplete ||
+        r->conn != OCTANS_CONN_DONGLE_24G || !r->poll_protocol || !r->poll_group[0] ||
+        g_protocols[r->poll_protocol-1].variant != VAR_INDEP_VGN_LDMS ||
+        !octans_reading_is_live(r)) return;
+    octans_device_slot_t *cable = NULL;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_device_slot_t *s = &eng->merge.slots[i];
+        if (!s->in_use || s->view.vid != 0x391D ||
+            (s->view.pid != 0x102E && s->view.pid != 0x1A2A)) continue;
+        if (cable || s->view.pid != 0x102E || s->view.conn != OCTANS_CONN_WIRED ||
+            s->poll_deferred != 1 || s->drop_when_missing || s->poll_group[0][0] ||
+            !s->poll_group[1][0] || !s->poll_protocol[1] ||
+            g_protocols[s->poll_protocol[1]-1].variant != VAR_INDEP_VGN_LDMS) return;
+        cable = s;
+    }
+    if (!cable) return;
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *h = &eng->ifaces[i];
+        if (h->vid == 0x391D &&
+            ((h->pid == 0x1A2A && strcmp(h->group_key, r->poll_group)) ||
+             (h->pid == 0x102E && strcmp(h->group_key, cable->poll_group[1])))) return;
+    }
+    if (cable->hold_query || !query_allowed(query_mode_for(eng, cable), &g_protocols[r->poll_protocol-1])) {
+        /* Remember the proven second route so passive mode blocks it too. */
+        memcpy(cable->poll_group[0], r->poll_group, sizeof(cable->poll_group[0]));
+        cable->poll_protocol[0] = r->poll_protocol;
+        cable->poll_channel[0] = r->poll_channel;
+        return;
+    }
+    cable->poll_deferred = 0;
 }
 
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int reason) {
@@ -1294,7 +1501,12 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             const char *group = eng->ifaces[i].group_key;
             if (eng->ifaces[i].open_error || !eng->ifaces[i].usage_page) eng->metadata_pending = 1;
             signatures[i] = octans_group_signature(eng->ifaces, eng->iface_count, i);
-            added[i] = !topology_contains(eng, octans_history_view(group), signatures[i]);
+            uint64_t key = octans_history_view(group);
+            if (!topology_contains(eng, key, signatures[i])) {
+                int partial = eng->incomplete ? topology_contains(eng, key, 0)
+                                             : keep_silent_signature(eng, group, key, &signatures[i]);
+                added[i] = partial ? PARTIAL_CHANGE : RECEIVER_ADDED;
+            }
         }
         mark_arrivals(eng, added);
         octans_kbd_activity_sync(eng->ifaces, eng->iface_count, added);
@@ -1340,9 +1552,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
     const uint64_t poll_now_ms = GetTickCount64();
+    uint32_t previous_slots = 0;
 #ifdef OCTANS_DIAG_OBSERVER
     observe_poll_begin(eng);
-    uint32_t previous_slots = 0;
 #endif
     const int discovery_due = full || poll_now_ms >= eng->discovery_due_ms;
     uint16_t routes[OCTANS_MAX_HID_IFACES] = {0};
@@ -1361,7 +1573,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 known_blocked |= !permit;
                 for (size_t j = 0; j < eng->iface_count; ++j) {
                     const octans_hid_info_t *h = eng->ifaces + j;
-                    unsigned channel = h->vid == 0x0B05u && h->pid == 0x1ACEu ? h->usage_page : 0;
+                    unsigned channel = receiver_channel(h);
                     if (channel != s->poll_channel[bus] || strcmp(h->group_key, s->poll_group[bus])) continue;
                     modes[j] = (uint8_t)mode;
                     routes[j] = s->poll_protocol[bus];
@@ -1389,11 +1601,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 if (k == eng->iface_count) s->poll_deferred = 1;
             }
         }
+        if (s->in_use) previous_slots |= 1u << i;
 #ifdef OCTANS_DIAG_OBSERVER
-        if (poll_session && s->in_use) {
-            previous_slots |= 1u << i;
-            observe_cache(s, "before", poll_now_ms);
-        }
+        if (poll_session && s->in_use) observe_cache(s, "before", poll_now_ms);
 #endif
     }
     /* An unrelated hotplug must not re-query sleeping or unknown HID groups.
@@ -1413,7 +1623,16 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             if (!strcmp(s->poll_group[0], info->group_key) ||
                 !strcmp(s->poll_group[1], info->group_key)) query[i] = 1;
         }
-        unsigned channel = info->vid == 0x0B05u && info->pid == 0x1ACEu ? info->usage_page : 0;
+        unsigned channel = receiver_channel(info);
+        if (!full && added[i] != RECEIVER_ADDED) {
+            for (size_t k = 0; k < eng->interval_count; ++k) {
+                const silent_receiver_t *rx = &eng->intervals[k].silent;
+                if (!rx->due_ms || !same_receiver(rx, info)) continue;
+                query[i] = poll_now_ms >= rx->due_ms ||
+                           (enumerate && companion_added(eng, added, info->vid, info->pid, rx->protocol));
+                if (query[i]) break; /* Any due logical device may share this channel. */
+            }
+        }
         if (!query[i] || octans_merge_deferred(schedule, info->group_key, channel)) {
             POLL_TRACE(info->group_key, "POLL MI=%d UP=%04X:%04X skipped=interval",
                        info->interface_num, info->usage_page, info->usage);
@@ -1747,7 +1966,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 if (g_protocols[p].variant == VAR_KB_SEMICO_AA55 && r.poll_protocol)
                     matched = r.poll_protocol;
                 strcpy(r.poll_group, info->group_key);
-                if (info->vid == 0x0B05u && info->pid == 0x1ACEu) r.poll_channel = info->usage_page;
+                if (receiver_channel(info)) r.poll_channel = info->usage_page;
                 /* Separate workers, shared transports and mixed wake/listen sessions
                  * need their own controls. Do not offer an ineffective or unsafe toggle. */
                 if (!dual_razer && !is_sc900 && !is_incott_wireless_feature && !is_by_fa09 &&
@@ -2076,7 +2295,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     }
     for (size_t i = 0; i < eng->iface_count; ++i)
         if (quiet[i]) octans_merge_hold_keyboard(&eng->merge, eng->ifaces[i].group_key);
+    for (size_t i = 0; i < rcount; ++i) accept_falcon_wake(eng, &readings[i]);
     octans_merge_apply(&eng->merge, readings, rcount, now_ms);
+    update_silent_receivers(eng, previous_slots, added, query, now_ms);
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
 #ifdef OCTANS_DIAG_OBSERVER

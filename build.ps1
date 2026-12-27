@@ -232,8 +232,8 @@ $scanMocks = @("merge_apply", "usb_battery", "hid_enumerate_checked", "hotplug_c
                "misiom_poll_all", "xinput_enumerate_except", "broad_scan_unknowns",
                "hid_open", "hid_get_feature", "hid_write_output", "hid_close", "hid_set_input_buffers", "hid_drain", "hid_write_output_intr", "hid_write_output_intr_only",
                "hid_write_output_intr_timed", "hid_set_output_timed", "hid_read_input")
-$scanArgs = $cFlags + @("tests\test_device_scan.c", "-o", "build\test_device_scan.exe") +
-            @($appObjs | Where-Object { $_ -ne $resObj -and $_ -notlike "*\app_main.o" }) +
+$scanArgs = $cFlags + @("tests\test_device_scan.c", "tests\scan_engine.c", "-o", "build\test_device_scan.exe") +
+            @($appObjs | Where-Object { $_ -ne $resObj -and $_ -notlike "*\app_main.o" -and $_ -notlike "*\engine.o" }) +
             @($scanMocks | ForEach-Object { "-Wl,--wrap=octans_$_" }) + $backendLibs
 & clang @scanArgs
 if ($LASTEXITCODE -ne 0) { throw "Device scan test compilation failed." }

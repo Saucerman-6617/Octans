@@ -759,6 +759,7 @@ static void apply_readings(octans_merge_state_t *m,
             int m600_radio = r->vid == 0x17EF && (r->pid == 0x60E6 || r->pid == 0x6135 ||
                 r->pid == 0x6140 || r->pid == 0x6138 || r->pid == 0x6141);
             if ((!r->cached_reading && (m600_radio || (r->vid == 0x369B && r->pid == 0x0044))) ||
+                (!r->cached_reading && r->vid == 0x391D && r->pid == 0x1A2A) ||
                 octans_vxe_compx_role(r->vid, r->pid) > 0 ||
                 (!r->cached_reading && octans_scyrox_mouse_pid(r->vid, r->pid)) ||
                 (r->vid == 0x373Bu && !r->cached_reading &&

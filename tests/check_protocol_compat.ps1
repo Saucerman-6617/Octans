@@ -14,10 +14,16 @@ if (!$tag) {
     return
 }
 
-function Read-OctansProtocolTable([string]$source) {
+function Read-OctansProtocolTable([string]$source, [switch]$Published) {
     $source = $source -replace '(?s)/\*.*?\*/|//[^\r\n]*', ''
     $variants = [regex]::Match($source, '(?s)enum octans_proto_variant\s*\{(.*?)\}').Groups[1].Value
     $ids = @($variants.Split(',') | ForEach-Object { $_ -replace '\s', '' } | Where-Object { $_ })
+    # Older releases predate the sentinel. Its value is not a published ID.
+    if ($ids.Count -gt 1 -and $ids[-1] -ceq 'OCTANS_VARIANT_COUNT') {
+        $ids = $ids[0..($ids.Count - 2)]
+    } elseif (!$Published) {
+        throw "Append new protocol variants before OCTANS_VARIANT_COUNT."
+    }
     $rows = [regex]::Matches($source, '(?ms)^\s*OCTANS_PROTO\((.*?)\),\s*$')
     if (!$ids.Count -or !$rows.Count) { throw "Cannot read Octans protocol definitions." }
     $keys = [System.Collections.Hashtable]::new([StringComparer]::Ordinal)
@@ -32,7 +38,7 @@ function Read-OctansProtocolTable([string]$source) {
 
 $reference = git show "$($tag):engine/prototable.h"
 if ($LASTEXITCODE) { throw "Cannot read the protocol table at $tag." }
-$before = Read-OctansProtocolTable ($reference -join [Environment]::NewLine)
+$before = Read-OctansProtocolTable ($reference -join [Environment]::NewLine) -Published
 $after = Read-OctansProtocolTable (Get-Content -LiteralPath $Candidate -Raw -Encoding UTF8)
 for ($i = 0; $i -lt $before.Ids.Count; $i++) {
     if ($before.Ids[$i] -cne $after.Ids[$i]) {

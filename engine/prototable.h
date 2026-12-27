@@ -278,8 +278,15 @@ typedef enum octans_proto_variant {
     VAR_INDEP_ROG_CETRA_OW,
     VAR_INDEP_LENOVO_M600,
     VAR_INDEP_ZD_ULTIMATE,
-    VAR_RAZER_NARI_ULTIMATE
+    VAR_RAZER_NARI_ULTIMATE,
+    OCTANS_VARIANT_COUNT /* Append variants above this sentinel. */
 } octans_proto_variant_t;
+
+#ifdef __cplusplus
+static_assert(OCTANS_VARIANT_COUNT - 1 <= UINT8_MAX, "proto_entry_t.variant overflow");
+#else
+_Static_assert(OCTANS_VARIANT_COUNT - 1 <= UINT8_MAX, "proto_entry_t.variant overflow");
+#endif
 
 enum {
     PROTO_F_NONE         = 0,
@@ -2489,6 +2496,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("VGN", "VGN Falcon 3 Extreme+", 0x391D, 0x1037, 0xFFA0, 0x0002, 1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_VGN_LDMS,
      TX_OUTPUT_INTR, 0xA0, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED | PROTO_F_FORCE_NAME),
+    /* Extreme rev 0125 capture: MI_00, 64-byte A0 OUT / A1 IN. */
+    OCTANS_PROTO("VGN", "VGN Falcon 3 Extreme", 0x391D, 0x1A2A, 0xFFA0, 0x0002, 0,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_LDMS,
+     TX_OUTPUT_INTR, 0xA0, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("VGN", "VGN Falcon 3 Extreme", 0x391D, 0x1A2A, 0xFFA0, 0x0002, 1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_LDMS,
      TX_OUTPUT_INTR, 0xA0, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),

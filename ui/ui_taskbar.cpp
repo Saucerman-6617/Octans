@@ -2218,8 +2218,9 @@ static void ApplyProbe(TaskbarWidget &widget) {
     ReleaseSRWLockExclusive(&widget.probe_lock);
 
     if (applied) {
-        widget.cleanup_pending = true;
         if (layout_inputs_changed) {
+            // A steady UIA measurement must not rearm process-wide trimming.
+            widget.cleanup_pending = true;
             widget.last_activity_ms = GetTickCount64();
             if (widget.motion_start) EndMotion(widget);
         }
