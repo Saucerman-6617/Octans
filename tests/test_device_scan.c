@@ -1199,11 +1199,35 @@ static void test_receiver_io(void) {
         }
         octans_engine_destroy(eng);
     }
+    /* #294: suppress both the battery and the extra identity request,
+     * even after re-enumerating the shared 01BB receiver. */
+    octans_hid_info_t saved = devices[1];
+    devices[1]=(octans_hid_info_t){.vid=0x258A,.pid=0x01BB,.usage_page=1,.usage=6,
+        .path=L"keys",.group_key="k98",.is_system_exclusive=1};
+    present=2;
+    scenario=K98_PRO;
+    identities=0;
+    octans_engine_t *kb=octans_engine_create(&cfg);
+    CHECK(!octans_engine_poll_background(kb,1) && identities==1);
+    CHECK(octans_engine_get_devices(kb,v,2)==1 && v[0].battery_percent==98);
+    uint64_t kb_stamp=v[0].updated_ms;
+    int before_opens=opens;
+    CHECK(!octans_engine_poll_background(kb,1) && opens==before_opens);
+    CHECK(octans_engine_get_devices(kb,v,2)==1 && v[0].cached_reading &&
+          v[0].updated_ms==kb_stamp && v[0].battery_percent==98);
+    octans_kbd_activity_note(octans_hotplug_path_key(L"keys"),GetTickCount64());
+    CHECK(!octans_engine_poll_background(kb,1) && opens>before_opens);
+    CHECK(octans_engine_get_devices(kb,v,2)==1 && !v[0].cached_reading);
+    octans_engine_destroy(kb);
+    octans_kbd_activity_sync(NULL,0,NULL);
+    devices[1]=saved;
+    present=1;
+    int prior_ids=identities;
     devices[0].version++;
     CHECK(!octans_proto_is_k98_pro(&devices[0]));
     devices[0].version--;
     devices[0].is_system_exclusive = 1;
-    CHECK(!octans_proto_is_k98_pro(&devices[0]) && identities == 1);
+    CHECK(!octans_proto_is_k98_pro(&devices[0]) && identities == prior_ids);
 
     devices[0] = (octans_hid_info_t){.vid=0x04B4, .pid=0x2412, .version=0x0100,
         .usage_page=0xFFA0, .usage=1, .interface_num=2, .input_len=32, .output_len=32,
@@ -2608,12 +2632,14 @@ static void test_rose_output(const wchar_t *ini) {
     replay = 0;
 }
 
-static void test_qingyu_idle(void) {
+static void test_qingyu_idle(const wchar_t *product) {
+    qy_queries = 0;
     octans_hid_info_t original[3];
     memcpy(original, devices, sizeof(devices));
     devices[0] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.interface_num=3,
         .usage_page=0xFF60,.usage=0x61,.input_len=33,.output_len=33,.path=L"qy",
-        .group_key="qingyu",.product=L"2.4G Wireless Receiver"};
+        .group_key="qingyu"};
+    wcscpy(devices[0].product,product);
     devices[1] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.usage_page=1,.usage=6,
         .path=L"keys",.group_key="qingyu",.is_system_exclusive=1};
     devices[2] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.usage_page=0xFF59,.usage=0x61,
@@ -2980,7 +3006,8 @@ int main(void) {
     test_rose_budsfeel();
     test_a7_dock();
     test_receiver_io();
-    test_qingyu_idle();
+    test_qingyu_idle(L"2.4G Wireless Receiver");
+    test_qingyu_idle(L"T88-2.4G");
     test_puck_activity();
     test_windows_battery();
     test_rule_template();

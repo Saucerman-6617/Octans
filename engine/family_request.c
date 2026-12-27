@@ -7083,6 +7083,12 @@ static int dareu_0037_tg(const octans_hid_info_t *h) {
 
 int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info) {
     if (dareu_0037_tg(info)) return 1;
+    /* #294: 01BB is shared with a wired FF00 collection. Only the
+     * observed MI_01 radio with a same-group keyboard can go quiet. */
+    if (info && info->vid == 0x258A && info->pid == 0x01BB)
+        return !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+               info->interface_num == 1 && info->usage_page == 0xFF02 && info->usage == 2 &&
+               info->input_len == 20 && info->output_len == 20 && !info->feature_len;
     if (info && info->vid == 0x6D66 && info->pid == 0x8572)
         return !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
                info->usage_page == 0xFF60 && info->usage == 0x61 &&
@@ -7092,7 +7098,9 @@ int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info) {
            !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 3 &&
            info->usage_page == 0xFF60u && info->usage == 0x0061u &&
            info->input_len == 33u && info->output_len == 33u && info->feature_len == 0u &&
-           !info->manufacturer[0] && !_wcsicmp(info->product, L"2.4G Wireless Receiver");
+           !info->manufacturer[0] &&
+           (!_wcsicmp(info->product, L"2.4G Wireless Receiver") ||
+            !_wcsicmp(info->product, L"T88-2.4G"));
 }
 
 /* Official LEOBOG ONE & AULA F99 desktop drivers (Dev/kb/.../KB.ini) mark 258A:010C

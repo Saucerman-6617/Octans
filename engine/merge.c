@@ -1006,7 +1006,9 @@ int octans_merge_hold_keyboard(octans_merge_state_t *m, const char *group) {
         if (s->in_use && s->last_valid_ms &&
             ((s->view.vid == 0x05AC && s->view.pid == 0x024F) ||
              (s->view.vid == 0x6D66 && s->view.pid == 0x8572) ||
-             (s->view.vid == 0x260D && s->view.pid == 0x0037)) &&
+             (s->view.vid == 0x260D && s->view.pid == 0x0037) ||
+             (s->view.vid == 0x258A && s->view.pid == 0x01BB &&
+              s->view.kind == OCTANS_DEV_KEYBOARD)) &&
             s->view.conn == OCTANS_CONN_DONGLE_24G && s->view.battery_percent >= 0 &&
             !strcmp(s->poll_group[0], group) && !s->poll_group[1][0]) {
             s->view.cached_reading = 1;

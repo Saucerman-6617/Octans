@@ -1637,6 +1637,11 @@ static void test_write_wake_receiver_quiet(void) {
     info.output_len = 33u;
     wcsncpy(info.product, L"2.4G Wireless Receiver", 63);
     ASSERT_EQ_INT(1, octans_proto_is_write_wake_receiver(&info));
+    wcscpy(info.product, L"T88-2.4G");
+    ASSERT_TRUE(octans_proto_is_write_wake_receiver(&info));
+    wcscpy(info.product, L"T88-USB");
+    ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
+    wcscpy(info.product, L"2.4G Wireless Receiver");
     info.interface_num = 2;
     ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
     info.interface_num = 3;
@@ -1738,8 +1743,21 @@ static void test_idle_keyboard_receivers(void) {
     h[0].version++;
     ASSERT_TRUE(!octans_proto_is_write_wake_receiver(h));
     h[0].version--;
-    for (int k=0;k<2;k++) {
-        if (k) h[0]=(octans_hid_info_t){.vid=0x6D66,.pid=0x8572,.usage_page=0xFF60,.usage=0x61,
+    for (int k=0;k<3;k++) {
+        if (k==2) {
+            h[0]=(octans_hid_info_t){.vid=0x258A,.pid=0x01BB,.interface_num=1,
+                .usage_page=0xFF02,.usage=2,.input_len=20,.output_len=20,.group_key="key"};
+            octans_hid_info_t bad=h[0];
+            bad.usage_page=0xFF00;
+            ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&bad));
+            bad=h[0]; bad.interface_num=2;
+            ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&bad));
+            bad=h[0]; bad.feature_len=6;
+            ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&bad));
+            octans_kbd_activity_sync(h,1,NULL);
+            ASSERT_TRUE(!octans_kbd_activity_quiet("key",1000));
+        }
+        if (k==1) h[0]=(octans_hid_info_t){.vid=0x6D66,.pid=0x8572,.usage_page=0xFF60,.usage=0x61,
             .input_len=33,.output_len=33,.product=L"AULA-Neos75 dongle",.group_key="key"};
         h[1].vid=h[0].vid; h[1].pid=h[0].pid;
         ASSERT_TRUE(octans_proto_is_write_wake_receiver(h));
