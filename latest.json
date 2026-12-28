@@ -1,9 +1,9 @@
 {
-  "version": "2.1.32",
-  "notes": "Octans v2.1.32 新增自动在任务栏显示在线设备，默认关闭，手动固定优先。改进启动时的面板归位和觅声耳机的在线判断。改善部分狼途 T88 和 01BB 无线键盘的休眠保护、蓝牙 Switch Pro 多手柄显示、毒蝰终极版充电状态及飓风 3 电量读取。X23 SE 仅返回可疑满电时显示电量未知。部分手柄可能需要重新固定和设置备注，部分设备待真机复测。",
-  "sha256": "9EEDD875665958A3E781C38D8856A1E3105D9AF4C36E000011B4A12E35F08AA9",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe",
+  "version": "2.1.33",
+  "notes": "Octans v2.1.33 为 IQUNIX MG65 增加保护，避免刷新时误查键盘。新增部分 MelGeek MADE90 PW 无线接收器及狼蛛 F99 有线批次电量读取，改善弱水时砂浩天使识别和毒蝰终极版底座充电显示。蓝牙 Switch Pro 未显示时可在游戏外手动刷新一次。如按键异常，请断开蓝牙后重连。部分设备仍待真机复测。",
+  "sha256": "E4448C41A756766D7C8F5DBC719181D4F9DD20B76491017B4824C4ECA5F8289F",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

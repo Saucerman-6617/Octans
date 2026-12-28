@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe"><b>Download (v2.1.32)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe"><b>Download (v2.1.33)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe"><img alt="Download v2.1.32" src="https://img.shields.io/badge/download-v2.1.32-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe"><img alt="Download v2.1.33" src="https://img.shields.io/badge/download-v2.1.33-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -53,22 +53,24 @@
 - **Automatic device recognition**. After a successful battery reading, Octans remembers compatible detection methods locally. On subsequent launches and after updates, it tries these methods first and shows live readings while continuing to discover new devices. If you change receivers or a query fails, Octans tries other compatible methods automatically.
 - **At-a-Glance Taskbar Battery**: Click any device card in the panel to pin it directly to the Windows system tray or render live battery capsules directly on the taskbar (with multi-monitor selection and a standalone taskbar-only mode).
 - **Ultra-Low Resource Footprint**: Typically uses **0% CPU** and **< 5 MB RAM** at idle. Memory use can rise briefly when icons change or the panel opens. Octans loads no 3D graphics drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (automatic checks run at 24-hour intervals by default on new installations. Upgrades preserve your preference).
-- **Plug-and-Play**: Supports **123 mainstream brands** of 2.4G wireless mice, keyboards, headsets, and gamepads, automatically tracking USB 2.4G receiver hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
+- **Plug-and-Play**: Supports **124 mainstream brands** of 2.4G wireless mice, keyboards, headsets, and gamepads, automatically tracking USB 2.4G receiver hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
 
 ---
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.32.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.33.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.32.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.32.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.32/Octans-Setup-v2.1.32.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.33.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.33.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
 > After upgrading, you may need to pin some ATK mice and Bluetooth Switch Pro controllers again and restore their custom names and device settings.
+>
+> If a Bluetooth Switch Pro controller is missing, try a manual refresh outside a game. This may change how the controller reports input. If controls behave unexpectedly, disconnect and reconnect it over Bluetooth.
 
-Installer **2.65 MiB** (2,775,479 bytes) · App **1,025.5 KiB** · CLI **402 KiB**.
+Installer **2.65 MiB** (2,778,858 bytes) · App **1,030.5 KiB** · CLI **407.5 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
@@ -84,7 +86,7 @@ Installer **2.65 MiB** (2,775,479 bytes) · App **1,025.5 KiB** · CLI **402 KiB
 
 ## Supported Brands & Devices
 
-Supports wireless mice, keyboards, headsets, and gamepads from **123 brands** (plus 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
+Supports wireless mice, keyboards, headsets, and gamepads from **124 brands** (plus 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
 
 | Brand | Supported Devices & Popular Models |
 |---|---|
@@ -101,7 +103,8 @@ Supports wireless mice, keyboards, headsets, and gamepads from **123 brands** (p
 | **EDIFIER / HECATE** | HECATE G5 MAX / V2 / Dock / G4 MAX / G3 MAX / G3 / G2 MAX / G2 MAX Standard / V5 MAX / V3 MAX / AIR3 wireless headsets, GX03 ULTRA / GX05 Master / GX07 ULTRA TWS earbuds, G5M / G3M / G3M ULTRA / G2M mice; EDIFIER Halo Space / Evo Space headphones & TempoHub peripherals (plus direct Bluetooth headphone battery readout) |
 | **ATK / VXE / VGN / Scyrox / LAMZU / Ninjutso / Pulsar / WLmouse / Waizowl / Arbiter / Sprime / Kysona / Metapanda / Press Play** | ATK ZERO (2.4 GHz / wired), ATK PHANTOM / **ATK 8K L0 / 8K M1** (8K receiver), ATK / VXE Dragonfly R1, F1, A9, X1, U2 Pro, V3 Nearlink mice, **VGN Dragonfly F1 V2 SE / F1 V5 Turbo+ / 3 MINI Turbo+**, and **VGN Dragonfly King / Falcon 3 Extreme / Siren V2 wireless headset**, **VGN N75 Pro / N75 V2 / V108 / V98 Pro V4 (1K / 8K / TIMI) / VXE75 V2** / **ATK A87 Ultra / A98 Ultra / V75X Ultra** keyboards; **Scyrox** (2.4G/wired); LAMZU Maya X / Inca / Atlantis; Ninjutso **Sora V3** / Sora V2; Pulsar X2 / Xlite; WLmouse Beast X; **Waizowl OGM 8K**; **Arbiter Studio Akitsu series**; **Sprime PM1**; **Kysona Chimera V2**; **Metapanda M6 8K**; **Press Play ICARUS V2**; G-Wolves / VAXEE / NZXT / Hitscan / Glorious / Endgame Gear / Zaopin Z1 Pro·Z2 |
 | **MCHOSE** | A7 (including A7 V3 Ultra+) / M7 / L7 / G3 / G7 / G7 MAX / A5 / K5 / R7 mice; G87 / G98 V2 / G87 V3 / K87 V3 / G98 V3 / K99 V3 / G87 V2 / G75 V2 / K87S / X75 / Z75 & magnetic/mechanical keyboards; **G9 Pro / R9 / X9** / V9 / V9 Pro / V9 Turbo / V9 Pro 2 / S9 headsets |
-| **LEOBOG / AULA / WOB / PMO / Akko / MonsGeek** | LEOBOG Hi75C Pro / Hi98 Pro / Hi87 Pro / Hi8 / AMG65 keyboards and M9 / M9 Pro / GM2 / LB-M1Pro mice; AULA **G9 wireless headset**, **HERO 68 XS magnetic keyboard**, **SC580 / SC900 Pro / Kunlun X5 Ultra / Kunlun L5 Ultra / A7Pro wireless mice**, **X9 Ultra**, **F98Pro V3 / F87 Pro V2** (manual battery refresh for the F87ProV2D 2.4 GHz receiver) / F75 / F87 / F99; WOB Rainy75 / Rainy75 V2 / Zen65 / Rainy S1; **PMO Aurora80 / WAVE 75 / PMO 80 / P75**; Akko / MonsGeek tri-mode keyboards (including FUN60 Pro / **Air 01**) and Akko **V9 Ultra / V9 Dash Pro** mice |
+| **MelGeek** | MADE90 PW keyboard (select 2.4 GHz receivers, battery level only) |
+| **LEOBOG / AULA / WOB / PMO / Akko / MonsGeek** | LEOBOG Hi75C Pro / Hi98 Pro / Hi87 Pro / Hi8 / AMG65 keyboards and M9 / M9 Pro / GM2 / LB-M1Pro mice; AULA **G9 wireless headset**, **HERO 68 XS magnetic keyboard**, **SC580 / SC900 Pro / Kunlun X5 Ultra / Kunlun L5 Ultra / A7Pro wireless mice**, **X9 Ultra**, **F98Pro V3 / F87 Pro V2** (manual battery refresh for the F87ProV2D 2.4 GHz receiver) / F75 / F87 / F99 (select wired units update about every 5 minutes); WOB Rainy75 / Rainy75 V2 / Zen65 / Rainy S1; **PMO Aurora80 / WAVE 75 / PMO 80 / P75**; Akko / MonsGeek tri-mode keyboards (including FUN60 Pro / **Air 01**) and Akko **V9 Ultra / V9 Dash Pro** mice |
 | **JD Jingzao** | JZ M5 (2.4 GHz) |
 | **Xiaomi / VALKYRIE / RAWM / CHAOS / EWEADN / Darmoshark / Delux / Inphic / AJAZZ / Dareu / Redragon / ELECOM / Niceboy / Fantech** | **Xiaomi Wireless Mouse 4 Pro / Xiaomi Mouse X1**; **VALKYRIE VK75 / VK99 / VK99 Pro keyboards & VK M3 Pro / M3 Lite / M3 / M1 / M2 / M5 / M7 Pro mice**; **RAWM SA-MH01 / MH01 Pro / SH01 / ES21**; **CHAOS M1 / M1 PRO / M2 PRO / M3 PRO**; **EWEADN A5 / A5 Pro / A5 Ultra / Smart875 / X23 Pro / X23 SE / S9 series (2.4G & wired, including the `103D` receiver) / H2**; Darmoshark M3 V2 (8K receiver) / M3 / M3S / M2 / M5 / N3 / N5; **Delux M618XSD / M800 Pro / M900 Pro+**; **Inphic IN10 / In9 Pro / IN7 Pro / KP 8K / M9 (2.4G)**; AJAZZ **AJ199 / AJ159NL P NearLink** / AJ179 / AK820 / **AK992**; **Dareu A98 / A955 / A950** / A900; Redragon **M690 PRO / K1NG M999** / M991 / M918; **ELECOM BlueLED**; **XIBERIA K03S (2.4G / Esports Edition / Wireless 7.1) / CROCIRIS X7 / X7 Pro Max / Ultra Max / DARKRIM SHADOW / Zebronics**; **Niceboy MW400 / Fantech Raigor III** |
 | **GM3323D / GM3324D Pro (戴记严选)** | 2.4 GHz receiver, battery shown in 10% steps |
@@ -112,7 +115,7 @@ Supports wireless mice, keyboards, headsets, and gamepads from **123 brands** (p
 | **iLovbee / ROSESELSA / Beitong** | B75pro and iLovbee B98 (2.4 GHz) keyboards, BudsFeel MK2 Bluetooth earbuds, FIRST ANGEL earbuds with separate left, right and case readings, and KP40A controller |
 | **TOGAR / HP** | **TOGAR T9 / T9 2.0 / T9-TFT / T9 RGB** keyboards (wired) and the **HP Engineer 1** mouse (2.4G) |
 | **Flydigi Direwolf 3** | 2.4 GHz and wired USB in DInput mode, pending hardware verification |
-| **Controllers & Bluetooth Peripherals** | **ZD Ultimate Legend (USB wired battery level only)**, **Leadjoy Xeno Pro (TianJian Pro) / Guangjian Plus (2.4 GHz)**, **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
+| **Controllers & Bluetooth Peripherals** | **ZD Ultimate Legend (USB wired battery level only)**, **Leadjoy Xeno Pro (TianJian Pro) / Guangjian Plus (2.4 GHz)**, **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro (select receivers) / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
 
 See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) for the detailed device list and hardware verification notes (in Chinese).
 
@@ -125,7 +128,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**1,025.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**402 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**1,030.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**407.5 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -139,7 +142,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, list-rules, re
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (14543 checks)
+tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (14730 checks)
 ```
 
 ### Build from Source
@@ -147,10 +150,10 @@ tests/      Unit tests covering protocol parsing, scan replay, table lookup, ded
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 14543 checks, and build build\Octans.exe
+# Build CLI, run all 14730 checks, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.32.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.33.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo
