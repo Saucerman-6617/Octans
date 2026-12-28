@@ -400,6 +400,8 @@ size_t octans_user_rules_load_file(const wchar_t *ini_path,
 /* Manual, learned and CLI rules must not reopen a firmware collection
  * or actively probe a receiver reserved for passive Report 07. */
 static int rule_transport_safe(const octans_user_rule_t *r, const octans_hid_info_t *info) {
+    if (info->vid == 0x3854 && info->pid == 0x0303)
+        return r->template_variant == VAR_NONE && r->tx == TX_LISTEN;
     if (info->vid != 0x24AE || (!octans_rapoo_v2_push(info->vid,info->pid) &&
                                !octans_rapoo_vt3(info->pid))) return 1;
     return !info->is_bluetooth && info->usage_page == 0xFF00 && info->usage == 2 &&

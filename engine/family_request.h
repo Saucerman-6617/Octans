@@ -627,6 +627,12 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
 void octans_proto_build_rainy75(uint8_t req[64]);
 int octans_proto_parse_rainy75(const uint8_t *p, size_t len, octans_proto_reading_t *out);
 int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_reading_t *out);
+enum { F99_OTHER, F99_HOLD, F99_QUERY };
+int octans_switch_manual(const proto_entry_t *e, const octans_hid_info_t *h,
+                         uint32_t listen_ms, octans_proto_reading_t *out);
+int octans_f99_route(const octans_hid_info_t *info, const octans_hid_info_t *all, size_t count);
+int octans_f99_query(const octans_hid_info_t *info, const octans_hid_info_t *all, size_t count,
+                     octans_proto_reading_t *out);
 int octans_proto_no_power_group(const octans_hid_info_t *info,
                                  const octans_hid_info_t *all, size_t count);
 int octans_proto_hi75_psd(const uint8_t *buf, size_t len);

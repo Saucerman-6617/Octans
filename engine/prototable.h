@@ -279,6 +279,7 @@ typedef enum octans_proto_variant {
     VAR_INDEP_LENOVO_M600,
     VAR_INDEP_ZD_ULTIMATE,
     VAR_RAZER_NARI_ULTIMATE,
+    VAR_INDEP_MELGEEK_MADE90,
     OCTANS_VARIANT_COUNT /* Append variants above this sentinel. */
 } octans_proto_variant_t;
 
@@ -3662,6 +3663,9 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("DAREU", "DAREU-A3", 0x260D, 0x2038, 0x008C, 0x0001, 3,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DAREU_A3,
      TX_OUTPUT_INTR, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("MelGeek", "MADE90 PW", 0x3854, 0x0303, 0xFF60, 0x0061, 2,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_MELGEEK_MADE90,
+     TX_LISTEN, 0, 65, 0, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);

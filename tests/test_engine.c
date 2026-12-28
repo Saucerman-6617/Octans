@@ -14091,6 +14091,32 @@ static void test_power_pause_and_receiver_policy(void) {
     a[1] = *h; a[1].interface_num = 2; a[1].input_len = a[1].output_len = 64;
     a[1].usage_page = 0xFF1C; a[1].usage = 0x92;
     a[2] = a[1]; a[2].usage_page = 0xFFEF; a[2].usage = 0;
+    /* #298: every nonempty subset, including an IQUNIX string only on
+     * a sibling. A simultaneous Rainy75 on a different port stays usable. */
+    for (unsigned subset = 1; subset < 8; ++subset) {
+        octans_hid_info_t rx[6];
+        size_t n = 3;
+        memcpy(rx, a, 3 * sizeof(*rx));
+        for (int j = 0; j < 3; ++j) if (subset & (1u << j)) {
+            rx[n] = a[j];
+            strcpy(rx[n].group_key, "mg");
+            rx[n++].product[0] = 0;
+        }
+        for (size_t named = 3; named < n; ++named) {
+            wcscpy(rx[named].product, L"IQUNIX 2.4GHz");
+            ASSERT_EQ_INT(RAINY_QUERY, octans_proto_rainy75_guard(rx+1, rx, n));
+            ASSERT_TRUE(!octans_proto_no_power_group(rx, rx, n));
+            for (size_t i = 3; i < n; ++i) {
+                ASSERT_EQ_INT(RAINY_HOLD, octans_proto_rainy75_guard(rx+i, rx, n));
+                ASSERT_TRUE(octans_proto_no_power_group(rx+i, rx, n));
+            }
+            int matched = 0;
+            for (size_t p = 0; p < g_protocols_count; ++p)
+                matched |= octans_proto_matches_iface(g_protocols+p, rx+named);
+            ASSERT_EQ_INT(0, matched);
+            rx[named].product[0] = 0;
+        }
+    }
     for (int i = 0; i < 3; ++i) ASSERT_TRUE(octans_proto_rainy75_guard(a+i, a, 3));
     uint8_t wire[64];
     const uint8_t expected[64] = {4, 0x20, 0, 0x1A, 6};

@@ -473,7 +473,19 @@ static int run_rules(const wchar_t *path, int list_only) {
         fprintf(stderr, "Cannot read the file or no valid rules found.\n");
         return 1;
     }
-    if (!list_only) return run_test_rule(rules, count);
+    if (!list_only) {
+        HANDLE mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
+        DWORD lock = mutex ? octans_hid_wait(mutex, 5000u) : WAIT_FAILED;
+        if (lock != WAIT_OBJECT_0 && lock != WAIT_ABANDONED) {
+            if (mutex) CloseHandle(mutex);
+            fprintf(stderr, "Cannot acquire HID poll mutex.\n");
+            return 1;
+        }
+        int rc = run_test_rule(rules, count);
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+        return rc;
+    }
     for (size_t i = 0; i < count; ++i) {
         const octans_user_rule_t *r = &rules[i];
         char name[256] = {0};

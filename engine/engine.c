@@ -445,7 +445,7 @@ octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
     load_persisted_aliases(eng);
     load_user_rules(eng);
     if (eng->cfg.ui_notify) octans_history_load(&eng->history, eng->ini_path);
-    eng->poll_mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
+    eng->poll_mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
     return eng;
 }
 
@@ -1561,6 +1561,14 @@ static void accept_falcon_wake(octans_engine_t *eng, const octans_proto_reading_
     cable->poll_deferred = 0;
 }
 
+/* #296: the desktop client's wired polling cadence is five minutes.
+ * A user refresh or an actual reconnection may still read immediately. */
+#define F99_INTERVAL_MS 300000u
+static int f99_slot(const octans_device_slot_t *s) {
+    return s->view.vid == 0x258A && s->view.pid == 0x010C &&
+           !strncmp(s->last_stable_id, "f99:", 4);
+}
+
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int reason) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
@@ -1568,12 +1576,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     size_t shown = 0;
     eng->scanning_generation = InterlockedCompareExchange(&eng->generation, 0, 0);
     /* Serialize HID/BT hardware polling across Octans.exe and octans-cli.exe to prevent report contention. */
-    if (eng->poll_mutex) {
-        DWORD wr = octans_hid_wait(eng->poll_mutex, 5000u);
-        if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
-            if (eng->cfg.debug_log) fprintf(stderr, "[octans] could not acquire HID poll mutex\n");
-            return (wr == WAIT_TIMEOUT) ? OCTANS_ERR_TIMEOUT : OCTANS_ERR_IO;
-        }
+    DWORD lock = eng->poll_mutex ? octans_hid_wait(eng->poll_mutex, 5000u) : WAIT_FAILED;
+    if (lock != WAIT_OBJECT_0 && lock != WAIT_ABANDONED) {
+        if (eng->cfg.debug_log) fprintf(stderr, "[octans] could not acquire HID poll mutex\n");
+        return (lock == WAIT_TIMEOUT) ? OCTANS_ERR_TIMEOUT : OCTANS_ERR_IO;
     }
 
     if (scan_invalid(eng)) goto interrupted;
@@ -1706,7 +1712,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         } else {
             s->hold_query = 0;
         }
-        s->poll_deferred = schedule && s->in_use && poll_now_ms < s->poll_due_ms &&
+        uint64_t due = s->poll_due_ms;
+        if (s->in_use && f99_slot(s) && s->last_valid_ms && due < s->last_valid_ms + F99_INTERVAL_MS)
+            due = s->last_valid_ms + F99_INTERVAL_MS;
+        s->poll_deferred = schedule && s->in_use && poll_now_ms < due &&
                            !(enumerate && affected_slot(eng, s, added));
         if (s->in_use && eng->incomplete) {
             for (unsigned bus = 0; bus < 2; ++bus) {
@@ -1779,6 +1788,34 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 if (!strcmp(info->group_key, eng->ifaces[k].group_key)) group_hit[k] = 1;
             quiet[i] = 1;
             POLL_TRACE(info->group_key, "POLL MI=%d skipped=wake_quiet_idle", info->interface_num);
+            continue;
+        }
+        int f99 = octans_f99_route(info, eng->ifaces, eng->iface_count);
+        if (f99) {
+            group_hit[i] = 1;
+            if (f99 != F99_QUERY || eng->incomplete || rcount >= 64 ||
+                modes[i] == QUERY_PASSIVE || (!manual &&
+                dead_group_muted(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                                 info->group_key, poll_now_ms))) continue;
+            if (octans_f99_query(info, eng->ifaces, eng->iface_count, &readings[rcount])) {
+                dead_group_remove(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                                  eng->dead_wired_fails, info->group_key);
+                octans_proto_reading_t *r = &readings[rcount++];
+                strcpy(r->poll_group, info->group_key);
+                for (size_t p = 0; p < g_protocols_count; ++p)
+                    if (g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
+                        octans_dec16(g_protocols[p].pid, 2) == info->pid &&
+                        octans_proto_matches_iface(g_protocols+p, info)) {
+                        r->poll_protocol = (uint16_t)(p+1);
+                        break;
+                    }
+            } else {
+                uint64_t now = GetTickCount64();
+                dead_group_add(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                               eng->dead_wired_fails, info->group_key, now);
+                int idx = dead_group_index(eng->dead_wired_258a_groups, info->group_key);
+                if (idx >= 0) eng->dead_wired_next_ms[idx] = now + F99_INTERVAL_MS;
+            }
             continue;
         }
         int rainy = octans_proto_rainy75_guard(info, eng->ifaces, eng->iface_count);
@@ -1977,6 +2014,30 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                             slot->latest.valid = 0;
                     }
                     if (ok) r = slot->latest;
+                }
+            } else if (manual && eng->cfg.ui_notify && !eng->incomplete && !modes[i] &&
+                       g_protocols[p].variant == VAR_INDEP_SWITCH_PRO &&
+                       !wcscmp(info->manufacturer, L"Nintendo") && !wcscmp(info->product, L"Wireless Gamepad") &&
+                       !strncmp(info->group_key, "swpro:", 6)) {
+                ok = octans_switch_manual(&g_protocols[p], info, eng->cfg.passive_listen_ms, &r);
+            } else if (g_protocols[p].variant == VAR_INDEP_MELGEEK_MADE90) {
+                /* #299: status is pushed every ~5 s. Keep a read-only
+                 * handle between normal polls instead of waiting that long. */
+                octans_input_session_t *slot = find_persistent_session(eng, info->path);
+                if (slot) {
+                    octans_hid_dev_t *d = &slot->dev;
+                    if (!d->can_read && octans_hid_open(info->path, 0, 1, d) == 0 && !d->can_read)
+                        octans_hid_close(d);
+                    octans_proto_init_reading_from_entry(g_protocols+p, info, &r);
+                    for (unsigned j = 0; d->can_read && j < 64; ++j) {
+                        uint8_t b[65];
+                        int n = octans_hid_read_input(d, b, sizeof(b), 2);
+                        if (n < 0) { octans_hid_close(d); ok = 0; break; }
+                        if (!n) break;
+                        /* A newer offline status supersedes a queued battery. */
+                        if (n == 65 && !memcmp(b, (uint8_t[]){0,8,8,19}, 4))
+                            ok = octans_proto_parse_indep(b, (size_t)n, g_protocols[p].variant, &r);
+                    }
                 }
             } else if (g_protocols[p].variant == VAR_INDEP_STEAM_2025 && info->pid == 0x1304 &&
                        info->input_len == 54 && info->interface_num >= 2 && info->interface_num <= 5) {
@@ -2399,9 +2460,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
             octans_device_slot_t *s = &eng->merge.slots[i];
             if (!s->in_use) continue;
-            /* The absence of a full input report is not a controller disconnect. */
-            if (s->view.vid == 0x057E && s->view.pid == 0x2009 &&
-                !strncmp(s->poll_group[0], "swpro:", 6) &&
+            /* A missed reading alone does not prove the device was unplugged. */
+            if (((s->view.vid == 0x057E && s->view.pid == 0x2009 &&
+                  !strncmp(s->poll_group[0], "swpro:", 6)) ||
+                 f99_slot(s)) &&
                 source_removed(eng, s, disconnected, &audio)) {
                 s->poll_deferred = 0;
                 s->drop_when_missing = 1;
