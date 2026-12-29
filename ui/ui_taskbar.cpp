@@ -14,6 +14,9 @@ namespace octans_ui {
 
 static constexpr UINT_PTR kTimerTooltip = 2;
 static constexpr UINT_PTR kTimerPlacement = 3;
+static constexpr UINT_PTR kTimerSettle = 4;
+static constexpr UINT_PTR kTimerStart = 5;
+static constexpr UINT kStartMoved = WM_APP + 1; // private to the capsule window
 static constexpr UINT_PTR kHostTimerRefresh = 8; /* Matches TIMER_TASKBAR_REFRESH in ui_api.cpp */
 
 using AccessibleObjectFromWindowFn = HRESULT (WINAPI *)(HWND, DWORD, REFIID, void **);
@@ -192,6 +195,9 @@ struct TaskbarWidget {
     ULONGLONG retry_order_ms = 0;
     HWINEVENTHOOK layout_hook = nullptr;
     HWINEVENTHOOK fg_hook = nullptr;
+    HWINEVENTHOOK start_hook = nullptr;
+    HWND start_button = nullptr;
+    LONG start_left = 0;
     bool host_timer_active = false;
     bool shutting_down = false;
 
@@ -213,6 +219,8 @@ struct TaskbarWidget {
     RECT bounds = {};
     bool preset_changed = false;
     bool cross_gap = false;
+    bool following_start = false;
+    bool settling = false;
     ULONGLONG motion_start = 0;
     int moving_opacity = 255;
     RECT bar_rect = {};
@@ -1159,8 +1167,10 @@ static TaskbarGaps FreeSpace(const TaskbarWidget &w) {
 
 static void EndMotion(TaskbarWidget &w) {
     if (w.motion_start && w.window) KillTimer(w.window, kTimerPlacement);
+    if (w.following_start && w.window) KillTimer(w.window, kTimerStart);
     if (w.moving_opacity != 255) w.dirty = true;
     w.motion_start = 0;
+    w.following_start = false;
     w.moving_opacity = 255;
     w.preset_changed = false;
 }
@@ -1168,8 +1178,10 @@ static void EndMotion(TaskbarWidget &w) {
 // A switch across occupied pixels fades out at the old anchor, then in at the new one.
 // A short move within one empty interval can safely slide without crossing an app.
 static RECT PlacementFrame(TaskbarWidget &w) {
-    const float t = std::min(1.f, static_cast<float>(GetTickCount64() - w.motion_start) / 140.f);
-    const float eased = t * t * (3.f - 2.f * t);
+    const float t = std::min(1.f, static_cast<float>(GetTickCount64() - w.motion_start) /
+                             (w.following_start ? 230.f : 140.f));
+    const float eased = w.following_start ? t * t / (t * t + .20f * (1.f - t) * (1.f - t))
+                                          : t * t * (3.f - 2.f * t);
     w.moving_opacity = w.cross_gap ? static_cast<int>(255 * fabsf(2 * t - 1)) : 255;
     RECT bounds = {};
     for (size_t i = 0; i < w.count; ++i) {
@@ -1312,7 +1324,15 @@ static constexpr float CompactMargin(float width, float icon, float text, int ga
 static_assert(CompactMargin(60, 17, 30, -6) == 6.f &&
               CompactMargin(60, 17, 23, -6) == 9.f);
 
-static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
+// #301: scale the whole Pulsar stack inside the existing 30 x 26 DIP cell.
+// An external label has its own spacing contract and keeps the 17 DIP slot.
+static constexpr float PulsarSize(float scale) {
+    return 17.f + (scale - kDefaultTrayScale) * 7.f;
+}
+static_assert(PulsarSize(kDefaultTrayScale) == 17 && PulsarSize(0) > 0 &&
+              PulsarSize(1.38f) > 23 && PulsarSize(kMaxTrayScale) == 24);
+
+static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int base_px,
                        size_t visible, UINT dpi, bool vertical) {
     if (!EnsureRenderResources(widget)) return false;
     SIZE size = { bounds.right - bounds.left, bounds.bottom - bounds.top };
@@ -1344,6 +1364,7 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
         SUCCEEDED(target->CreateSolidColorBrush(HexColor(0xFFFFFF), brush.Put()))) {
         const float to_dip = 96.0f / static_cast<float>(dpi);
         int icon_left[MAX_DEVICES] = {};
+        int sizes[MAX_DEVICES] = {};
         target->BeginDraw();
         target->Clear(MakeColor(0, 0, 0, 0));
         target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1353,6 +1374,9 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
             bool hovered = (static_cast<int>(i) == widget.hover_index);
             if (IsRectEmpty(&item.cell)) continue;
             const bool ink_dark = ContentDark(widget, item);
+            const int icon_px = !item.is_logo && !item.prefs.capsule_numbers &&
+                item.style == TRAY_STYLE_PULSAR ? lroundf(PulsarSize(item.scale) / to_dip) : base_px;
+            sizes[i] = icon_px;
             if (item.rendered_px != icon_px || item.rendered_dark != ink_dark) {
                 HICON sharp = RenderCapsuleIcon(item.device_id, icon_px, ink_dark, item.ink);
                 if (sharp) {
@@ -1423,6 +1447,7 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
                 if (IsRectEmpty(&item.cell)) continue;
                 HICON icon = item.icon;
                 if (!icon) continue;
+                const int icon_px = sizes[i];
                 const bool digits = !item.is_logo && item.prefs.capsule_numbers;
                 int x = item.cell.left - bounds.left + (digits && !vertical ? icon_left[i]
                     : (item.cell.right - item.cell.left - icon_px) / 2);
@@ -1675,7 +1700,10 @@ static void CALLBACK TaskbarWinEventProc(
 ) {
     for (auto *w : widgets) {
         if (!w || !w->window || !w->tracked_bar) continue;
-        if (hook == w->layout_hook) {
+        if (hook == w->start_hook) {
+            if (hwnd == w->start_button && object == OBJID_WINDOW)
+                PostMessageW(w->window, kStartMoved, 0, reinterpret_cast<LPARAM>(hwnd));
+        } else if (hook == w->layout_hook) {
             // Coalesce background app buttons and shell child changes on
             // the host timer. Do not run UIA in the accessibility callback.
             if (!hwnd || (object != OBJID_WINDOW && object != OBJID_CLIENT)) continue;
@@ -1695,12 +1723,29 @@ static void CALLBACK TaskbarWinEventProc(
 }
 
 static void RemoveBarHooks(TaskbarWidget &widget) {
+    if (widget.start_hook) UnhookWinEvent(widget.start_hook);
+    widget.start_hook = nullptr;
+    widget.start_button = nullptr;
     if (widget.fg_hook) UnhookWinEvent(widget.fg_hook);
     if (widget.layout_hook) UnhookWinEvent(widget.layout_hook);
     widget.fg_hook = widget.layout_hook = nullptr;
 }
 
 static void EnsureBarHooks(TaskbarWidget &widget, HWND bar) {
+    HWND start = FindWindowExW(bar, nullptr, L"Start", nullptr);
+    if (widget.start_button != start || widget.tracked_bar != bar) {
+        if (widget.start_hook) UnhookWinEvent(widget.start_hook);
+        widget.start_hook = nullptr;
+        widget.start_button = start;
+        RECT button = {};
+        if (start) GetWindowRect(start, &button);
+        widget.start_left = button.left;
+        DWORD pid = 0;
+        const DWORD tid = start ? GetWindowThreadProcessId(start, &pid) : 0;
+        if (tid && pid) widget.start_hook = SetWinEventHook(
+            EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+            TaskbarWinEventProc, pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
     if (!widget.fg_hook) {
         widget.fg_hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
@@ -1826,7 +1871,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
     const bool active = GetState().active_settings_hwnd || !widget.layout_hook ||
                         !widget.fg_hook || !widget.has_layout;
     const auto delay = ProbeDelay(retry, widget.probe_fg_dirty, active, quiet);
-    if ((!cached_matches || (!restoring && now - widget.last_probe_req_ms >= delay)) &&
+    if ((!cached_matches || (!restoring && !widget.settling && now - widget.last_probe_req_ms >= delay)) &&
         RequestAsyncProbe(widget, bar, bar_rect, vertical)) {
         widget.probe_fg_dirty = false;
     }
@@ -1907,6 +1952,87 @@ static void SetCapsuleHover(TaskbarWidget &widget, int index) {
     if (paints(old) || paints(index)) RedrawWidgetNow(widget);
 }
 
+// #300: Explorer moves the native Start child to its destination before the
+// XAML animation finishes. Only translate a group already touching that edge.
+static constexpr bool CanFollowStart(Span space, Span group, LONG edge, LONG target,
+                                     int gap, int limit) {
+    return space.end == edge && group.end + gap == edge && group.first >= space.first + gap &&
+           target != edge && target - edge <= limit && edge - target <= limit &&
+           group.first + target - edge >= space.first + gap;
+}
+static_assert(CanFollowStart({20,300}, {196,296}, 300, 278, 4, 96) &&
+              CanFollowStart({20,278}, {174,274}, 278, 300, 4, 96) &&
+              !CanFollowStart({20,300}, {37,296}, 300, 278, 4, 96) &&
+              !CanFollowStart({20,300}, {196,296}, 310, 288, 4, 96) &&
+              !CanFollowStart({20,300}, {196,296}, 300, 450, 4, 96));
+
+static void FollowStart(TaskbarWidget &w, HWND start) {
+    RECT button, bar;
+    if (!start || start != w.start_button || GetParent(start) != w.tracked_bar ||
+        !GetWindowRect(start, &button)) return;
+    const LONG old = w.start_left;
+    w.start_left = button.left;
+    if (old == button.left || !w.available || !w.has_layout || w.vertical ||
+        w.suspended_layout || w.preset_changed || w.preview_position >= 0 || w.moving_id[0] ||
+        (w.motion_start && !w.following_start) || w.pressed_index >= 0 || w.rpressed_index >= 0 ||
+        w.cached_space_bar != w.tracked_bar || !w.cached_space_valid || !w.cached_gaps.count) return;
+    // The Win11 Start proxy can be hidden even while XAML is visible.
+    if (!IsWindowVisible(w.tracked_bar) || !GetWindowRect(w.tracked_bar, &bar) || !EqualRect(&bar, &w.bar_rect) ||
+        button.left <= bar.left || button.right > bar.right || button.top >= bar.bottom ||
+        button.bottom <= bar.top || button.right <= button.left) return;
+    RECT group = {};
+    for (size_t i = 0; i < w.count; ++i) {
+        const auto &item = w.items[i];
+        const int pos = PositionFor(w, item);
+        if ((pos != -1 && pos != kBeforeApps) || IsRectEmpty(&item.cell)) return;
+        UnionRect(&group, &group, w.following_start ? &item.to : &item.cell);
+    }
+    auto &gaps = w.cached_gaps;
+    const LONG edge = gaps.apps.first;
+    const LONG target = button.left;
+    // Never infer an edge from Start if another control preceded it in UIA.
+    if (abs(old - edge) > MulDiv(3, w.dpi, 96) || target >= gaps.apps.end || abs(target - edge) < 2) return;
+    for (size_t i = 0; i < gaps.count; ++i) {
+        auto &space = gaps.items[i];
+        if (!CanFollowStart(space, AlongTaskbar(group, false), edge, target, w.gap,
+                            MulDiv(96, w.dpi, 96))) continue;
+        // Ignore a snapshot taken before the move. Recheck all the buttons
+        // once they settle, including the other edge of the app list.
+        AcquireSRWLockExclusive(&w.probe_lock);
+        const bool popup = w.probe_res_popup;
+        if (!popup) {
+            ++w.probe_req_gen;
+            w.probe_pending = w.probe_res_valid = false;
+        }
+        ReleaseSRWLockExclusive(&w.probe_lock);
+        if (popup) return;
+        w.settling = SetTimer(w.window, kTimerSettle, 700, nullptr) != 0;
+        if (w.cached_space.end == edge) w.cached_space.end = target;
+        space.end = gaps.apps.first = target;
+        w.span_history.waiting = false;
+        w.last_activity_ms = GetTickCount64();
+        EndMotion(w);
+        // Closing an app plays its exit animation before the buttons recenter.
+        // Wait without ticking or redrawing. A new target replaces this timer.
+        const UINT delay = target > edge ? 330 : 35;
+        if (!ClientAnimationsEnabled() || !SetTimer(w.window, kTimerStart, delay, nullptr)) {
+            RefreshWidget(w, true);
+            return;
+        }
+        HideCapsuleTooltip(w);
+        for (size_t j = 0; j < w.count; ++j) {
+            auto &item = w.items[j];
+            item.from = item.cell;
+            item.to = item.cell;
+            OffsetRect(&item.to, target - w.gap - w.bounds.right, 0);
+        }
+        w.cross_gap = false;
+        w.following_start = true;
+        w.motion_start = GetTickCount64();
+        return;
+    }
+}
+
 static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE)
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams));
@@ -1914,11 +2040,38 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
     if (!self) return DefWindowProcW(window, msg, wp, lp);
     auto &widget = *self;
     switch (msg) {
+        case kStartMoved:
+            FollowStart(widget, reinterpret_cast<HWND>(lp));
+            return 0;
         case WM_TIMER:
+            if (wp == kTimerStart) {
+                KillTimer(window, kTimerStart);
+                if (widget.following_start) {
+                    widget.motion_start = GetTickCount64();
+                    if (!SetTimer(window, kTimerPlacement, 15, nullptr)) {
+                        EndMotion(widget);
+                        RefreshWidget(widget, true);
+                    }
+                }
+                return 0;
+            }
+            if (wp == kTimerSettle) {
+                KillTimer(window, kTimerSettle);
+                widget.settling = false;
+                if (widget.has_layout && !widget.suspended_layout) {
+                    widget.probe_fg_dirty = true;
+                    widget.last_probe_req_ms = 0;
+                    RefreshWidget(widget, true);
+                }
+                return 0;
+            }
             if (wp == kTimerPlacement) {
                 if (widget.motion_start) {
+                    const bool translate = widget.following_start && !widget.dirty;
                     widget.bounds = PlacementFrame(widget);
-                    RedrawWidgetNow(widget);
+                    if (!translate || !SetWindowPos(window, nullptr, widget.bounds.left, widget.bounds.top, 0, 0,
+                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER))
+                        RedrawWidgetNow(widget);
                 }
                 return 0;
             }
@@ -1934,6 +2087,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
         case WM_NCDESTROY:
             if (window == widget.window) {
                 EndMotion(widget);
+                widget.settling = false;
                 widget.window = nullptr;
                 widget.owner_bar = nullptr;
                 widget.tracked_bar = nullptr;
@@ -2391,8 +2545,8 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             item.rendered_px = 0;
         }
         item.automatic = items[i].automatic;
-        if (item.automatic) {
-            // No tray HICON to invalidate on changes to an automatic device.
+        if (!is_logo) {
+            // Pinned and automatic capsules both depend on the effective scale.
             const auto &d = *items[i].device;
             const auto style = GetEffectiveDeviceStyle(st, dev_id);
             const float scale = GetEffectiveDeviceScale(st, dev_id);
