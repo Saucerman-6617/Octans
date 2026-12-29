@@ -2556,7 +2556,13 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     octans_history_learn(&eng->history, eng->ifaces, eng->iface_count, i, NULL, 0);
                     /* One bounded startup retry for a known silent group. Never
                      * bypass safety backoff or retry explicit sleep/offline. */
-                    if (previewing && eng->preferred[i]) {
+                    /* #303: the 0072 M600 can already be enumerated before it
+                     * answers. Allow the same single recheck on a fresh profile. */
+                    const int m600 = h->vid == 0x17EF && h->pid == 0x60E6 && h->version == 0x0072 &&
+                                     h->interface_num == 2 && h->usage_page == 1 && !h->usage &&
+                                     h->input_len == 65 && h->output_len == 65 && !h->feature_len &&
+                                     !h->is_bluetooth && !h->is_system_exclusive && !h->open_error;
+                    if (previewing && (eng->preferred[i] || m600)) {
                         size_t r = 0;
                         while (r < rcount && strcmp(readings[r].poll_group, h->group_key)) ++r;
                         if (r == rcount && eng->startup_miss_count < ARRAYSIZE(eng->startup_miss))

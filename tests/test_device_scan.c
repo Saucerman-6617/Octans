@@ -248,6 +248,11 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (devices[0].vid == 0x17EF && devices[0].pid == 0x60E6) {
+        CHECK(len == 65 && b[0] == 0 && b[1] == 0x0B && !memcmp(b+2, (uint8_t[63]){0}, 63));
+        ++vendor_writes;
+        return 0;
+    }
     if (hx_case) {
         int flight=hx_case>=HX_FLIGHT;
         CHECK(len==(flight ? 64u : 62u) && dev->output_len==len);
@@ -403,6 +408,14 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (devices[0].vid == 0x17EF && devices[0].pid == 0x60E6) {
+        CHECK(cap >= 65 && ms == 200 && vendor_writes);
+        if (vendor_silent == 1) return 0;
+        memset(b, 0, 65);
+        b[1] = vendor_silent == 2 ? 0x0E : 0x0B;
+        if (!vendor_silent) { b[3] = 0x20; b[4] = 0x0F; b[5] = 73; }
+        return 65;
+    }
     if (hx_case) {
         CHECK(vendor_writes && ms && ms <= (vendor_writes==2 ? 120u : 480u) && cap>=dev->input_len);
         ++packets;
@@ -2635,6 +2648,33 @@ static void test_bykc_cache(const wchar_t *ini) {
     replay=bykc_drop=0;
 }
 
+static void test_m600_startup(const wchar_t *ini) {
+    present = replay = 1;
+    octans_config_t cfg = {.ui_notify=receive};
+    /* #303: no history, no replug. A timeout is different from either form
+     * of explicit offline reply. A second timeout must not arm a third poll. */
+    for (int mode=0; mode<6; ++mode) {
+        CHECK(WritePrivateProfileStringW(L"DeviceProtection", L"RoutesV2", NULL, ini));
+        devices[0] = (octans_hid_info_t){.vid=0x17EF,.pid=0x60E6,.version=mode==5?0x73:0x72,
+            .interface_num=2,.usage_page=1,.input_len=65,.output_len=65,
+            .path=L"vendor",.group_key="m600",.product=L"Lenovo Legion M600 Wireless Gaming Mouse"};
+        octans_engine_t *eng = octans_engine_create(&cfg);
+        vendor_silent = mode>=4 ? 1 : mode;
+        vendor_writes = opens = closes = used = 0;
+        CHECK(!octans_engine_poll_background(eng, 1));
+        CHECK(vendor_writes == 1);
+        vendor_silent = mode==4;
+        for (int i=0; i<3; ++i) CHECK(!octans_engine_discover(eng, 1));
+        CHECK(vendor_writes == 1 + (mode == 1 || mode == 4) && opens == closes);
+        octans_device_view_t v = {0};
+        size_t count = octans_engine_get_devices(eng, &v, 1);
+        if (mode <= 1) CHECK(count == 1 && v.battery_percent == 73);
+        else CHECK(!count || v.battery_percent < 0);
+        octans_engine_destroy(eng);
+    }
+    vendor_silent = replay = 0;
+}
+
 static void test_rk_r75_pro_rejected_battery(void) {
     octans_hid_info_t rk = {.vid=0x342D, .pid=0xE487, .version=0x2004, .interface_num=2,
         .usage_page=0xFF60, .usage=0x61, .input_len=33, .output_len=33,
@@ -3584,6 +3624,7 @@ int main(void) {
     test_vendor_routes();
     test_bykc_cache(ini);
     test_hyperx_transport();
+    test_m600_startup(ini);
     test_rk_r75_pro_rejected_battery();
     test_hyperx_dual_interface();
     test_zg4_replies();
