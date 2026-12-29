@@ -1275,6 +1275,16 @@ int octans_proto_parse_hyperx(const uint8_t *buf,
         return 0;
     }
 
+    /* Cloud III rev 4110: the 0D notification mirrors 89. Both carry
+     * zeros on disconnect. 0C/8A report charging independently. */
+    if (var == VAR_HX_CLOUD3_0FCC) {
+        if (len != 62 || buf[0] != 0x66 || (buf[1] != 0x89 && buf[1] != 0x0D) ||
+            !(buf[2] | buf[3]) || buf[4] > 100) return 0;
+        out->battery_percent = (int8_t)buf[4];
+        out->power_state = OCTANS_PWR_UNKNOWN;
+        out->valid = 1;
+        return 1;
+    }
     if (var == VAR_HX_GEN2 && len >= 5u && buf[0] == 0x66u && buf[1] == 0x89u) {
         if ((buf[2] == 0u && buf[3] == 0u) || buf[4] > 100u) return 0;
         out->battery_percent = (int8_t)buf[4];
@@ -1283,6 +1293,18 @@ int octans_proto_parse_hyperx(const uint8_t *buf,
         return 1;
     }
 
+    if (var == VAR_HX_FLIGHT2) {
+        /* #290: NGENUITY UniversalProtocol, not the Alpha 2 charge bit. */
+        if (len != 64 || buf[0] != 0x51 || buf[1] != 2 || buf[2] > 100 ||
+            !(buf[6] | buf[7])) return 0;
+        out->battery_percent = (int8_t)buf[2];
+        out->voltage_mv = (uint16_t)(buf[6] | (buf[7] << 8));
+        out->power_state = buf[3] == 0 ? OCTANS_PWR_DISCHARGING :
+                           buf[3] == 1 ? OCTANS_PWR_CHARGING :
+                           buf[3] == 2 ? OCTANS_PWR_FULL : OCTANS_PWR_UNKNOWN;
+        out->valid = 1;
+        return 1;
+    }
     if (var == VAR_HX_GEN3_HASTE2 && len >= 8u && buf[0] == 0x51u && buf[1] == 0x02u) {
         if (buf[2] > 100u) return 0;
         out->battery_percent = (int8_t)buf[2];
@@ -7019,7 +7041,12 @@ static int is_langtu_t87_model(const octans_hid_info_t *info) {
     return 0;
 }
 
+static int hyperx_audio_331(uint16_t vid, uint16_t pid) {
+    return vid == 0x03F0 && (pid == 0x0FCC || pid == 0x01CD || pid == 0x0AC1);
+}
+
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
+    if (hyperx_audio_331(vid, pid)) return 1;
     /* #216: ZHOU without output 55 has no alternative battery query.
      * #203: G435 0ACB has an audio/firmware interface, not the 0ADF path. */
     if ((vid == 0x372Eu && pid == 0x10BBu) || (vid == 0x046Du && pid == 0x0ACBu)) return 1;
@@ -7640,6 +7667,15 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
     if (is_flydigi_cooler(info) || iqunix_receiver(info)) return 0;
+    if (hyperx_audio_331(info->vid, info->pid)) {
+        /* No wildcard traffic on the charging cable or Flight 2's FF13 sibling. */
+        if (pid != info->pid || info->is_bluetooth || info->is_system_exclusive ||
+            info->open_error || info->interface_num != 3 || info->feature_len ||
+            info->usage_page != up || info->usage != u || info->input_len != info->output_len)
+            return 0;
+        return (pid == 0x0FCC && e->variant == VAR_HX_CLOUD3_0FCC && info->input_len == 62) ||
+               (pid == 0x0AC1 && e->variant == VAR_HX_FLIGHT2 && info->input_len == 64);
+    }
     if (info->vid == 0x3854 && info->pid == 0x0303)
         return e->variant == VAR_INDEP_MELGEEK_MADE90 && e->tx == TX_LISTEN &&
                !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
@@ -11139,6 +11175,50 @@ static int query_falcon3_extreme(octans_hid_dev_t *dev, octans_proto_reading_t *
     return out->valid;
 }
 
+/* NGENUITY 3.3.1 hxn-srv-communication-hub.exe, battery command 2B:
+ * 0x1400b5cf1 / 0x1400b5d09 (Cloud III), 0x1400e6110 (Flight 2).
+ * Only ask for charge after a valid level. Silence never triggers a retry. */
+static int query_hyperx_audio_331(octans_hid_dev_t *dev, octans_proto_variant_t var,
+                                  octans_proto_reading_t *out) {
+    int cloud = var == VAR_HX_CLOUD3_0FCC;
+    size_t len = cloud ? 62u : 64u;
+    if (!dev->can_read || dev->input_len != len || dev->output_len != len || dev->feature_len) return 0;
+    uint8_t req[64] = {cloud ? 0x66 : 0x50, cloud ? 0x89 : 2}, resp[64];
+    if (octans_hid_write_output_intr(dev, req, len) != 0) return 0;
+    ULONGLONG end = GetTickCount64() + 480u;
+    int charge = -1, have_level = 0;
+    for (int i = 0; i < 32; ++i) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= end) break;
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), (uint32_t)(end - now));
+        if (n <= 0) break;
+        if ((size_t)n != len) continue;
+        if (cloud && resp[0] == 0x66) {
+            if ((resp[1] == 0x0B && !resp[2]) ||
+                (resp[1] == 0x0D && !(resp[2] | resp[3]))) {
+                out->valid = 0;
+                out->battery_percent = -1;
+                return 0;
+            }
+            if (resp[1] == 0x0C || (resp[1] == 0x8A && have_level)) {
+                if (resp[2] <= 1) charge = resp[2];
+                if (have_level && charge >= 0) break;
+                continue;
+            }
+        }
+        if (have_level || !octans_proto_parse_hyperx(resp, len, var, out)) continue;
+        have_level = 1;
+        if (!cloud || charge >= 0 || i == 31 || octans_hid_paused()) break;
+        req[1] = 0x8A;
+        ULONGLONG limit = GetTickCount64() + 120u;
+        if (limit < end) end = limit;
+        if (GetTickCount64() >= end || octans_hid_write_output_intr(dev, req, len) != 0) break;
+    }
+    if (have_level && charge >= 0)
+        out->power_state = charge ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    return have_level;
+}
+
 static int run_feature_or_output_live(const proto_entry_t *e,
                                       const octans_hid_info_t *info,
                                       const octans_hid_info_t *all_ifaces,
@@ -11622,7 +11702,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         }
         ok = send_and_read_loop(&dev, 0, req, olen, 4, 150u, wrap_parse_family, (void *)e, out);
     } else if (e->family == FAM_HYPERX) {
-        if (e->variant == VAR_HX_KINGSTON && dev.output_len >= 62u && dev.can_read) {
+        if (var == VAR_HX_CLOUD3_0FCC || var == VAR_HX_FLIGHT2) {
+            ok = query_hyperx_audio_331(&dev, var, out);
+        } else if (e->variant == VAR_HX_KINGSTON && dev.output_len >= 62u && dev.can_read) {
             static const uint8_t k_pre[15] = {
                 0x06, 0x00, 0x02, 0x00, 0x9A, 0x00, 0x00, 0x68, 0x4A, 0x8E, 0x0A, 0x00, 0x00, 0x00, 0xBB
             };
@@ -13806,7 +13888,9 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
                                 int debug_log, int16_t *iface_cache,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
-    if ((e->variant == VAR_INDEP_MELGEEK_MADE90 || (info->vid == 0x3854 && info->pid == 0x0303)) &&
+    if ((hyperx_audio_331(info->vid, info->pid) || e->variant == VAR_HX_CLOUD3_0FCC ||
+         e->variant == VAR_HX_FLIGHT2 || e->variant == VAR_INDEP_MELGEEK_MADE90 ||
+         (info->vid == 0x3854 && info->pid == 0x0303)) &&
         !octans_proto_matches_iface(e, info)) return 0;
     if (is_flydigi_cooler(info) || iqunix_group(info, ifaces, iface_count) ||
         octans_f99_route(info, ifaces, iface_count) ||

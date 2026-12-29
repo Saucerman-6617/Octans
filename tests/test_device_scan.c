@@ -113,6 +113,9 @@ static uint8_t zg4_seq;
 static int cetra_mask, model_reads;
 static int identity_result, identity_reads, identity_k1;
 static int bykc_reads, bykc_drop, vendor_writes, vendor_silent;
+enum { HX_REPLY=1, HX_CHARGING, HX_NO_CHARGE, HX_PUSH, HX_DISCONNECT, HX_SILENT,
+       HX_UNPLUG, HX_NOISE, HX_FLIGHT, HX_FLIGHT_SILENT };
+static int hx_case;
 static const struct falcon_reply { uint8_t request, len, data[64]; } *falcon_rx;
 static int sim25_mode, sim25_writes, sim25_wait, sim25_reply_pct, sim25_reply_wired;
 static uint8_t sim25_last_wr[8][8];
@@ -245,6 +248,14 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (hx_case) {
+        int flight=hx_case>=HX_FLIGHT;
+        CHECK(len==(flight ? 64u : 62u) && dev->output_len==len);
+        CHECK(b[0]==(flight ? 0x50 : 0x66) && b[1]==(flight ? 2 : vendor_writes ? 0x8A : 0x89));
+        CHECK(!memcmp(b+2,(uint8_t[64]){0},len-2));
+        ++vendor_writes;
+        return 0;
+    }
     if (devices[0].vid == 0x03F0) {
         int alpha = devices[0].pid == 0x08BE;
         CHECK(len == dev->output_len && b[0] == (alpha ? 0x50 : 0x66) && b[1] == (alpha ? 2 : 0x89));
@@ -392,6 +403,28 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (hx_case) {
+        CHECK(vendor_writes && ms && ms <= (vendor_writes==2 ? 120u : 480u) && cap>=dev->input_len);
+        ++packets;
+        memset(b,0,dev->input_len);
+        if (hx_case==HX_SILENT || hx_case==HX_FLIGHT_SILENT) return 0;
+        if (hx_case==HX_UNPLUG) return -1;
+        if (hx_case==HX_FLIGHT) {
+            if (packets==1) b[0]=0x53;
+            else memcpy(b,(uint8_t[]){0x51,2,0x55,0,0x12,0,0xB8,0x0F,1,0xFF,10},11);
+            return 64;
+        }
+        b[0]=0x66;
+        if (hx_case==HX_NOISE || packets==1) b[1]=0x84;
+        else if (hx_case==HX_DISCONNECT) b[1]=0x0D;
+        else if (hx_case==HX_PUSH && packets==2) { b[1]=0x0C; b[2]=1; }
+        else if (vendor_writes==1) {
+            b[1]=hx_case==HX_PUSH ? 0x0D : 0x89;
+            b[2]=0x0F; b[3]=0x5C; b[4]=0x4B;
+        } else if (hx_case==HX_NO_CHARGE) return 0;
+        else { b[1]=0x8A; b[2]=hx_case==HX_CHARGING; }
+        return 62;
+    }
     if (dev->input_len==65 && devices[0].vid==0x3854) {
         CHECK(!dev->can_write && cap>=65);
         if (!made_event) return 0;
@@ -2602,6 +2635,37 @@ static void test_bykc_cache(const wchar_t *ini) {
     replay=bykc_drop=0;
 }
 
+static void test_hyperx_dual_interface(void) {
+    present=2; replay=1;
+    for (hx_case=HX_REPLY;hx_case<=HX_FLIGHT_SILENT;++hx_case) {
+        int flight=hx_case>=HX_FLIGHT;
+        devices[0]=(octans_hid_info_t){.vid=0x03F0,.pid=flight?0x0AC1:0x0FCC,.interface_num=3,
+            .usage_page=flight?0xFF90:0xFF13,.usage=flight?0xFF00:1,.input_len=flight?64:62,
+            .output_len=flight?64:62,.path=L"vendor",.group_key="wireless"};
+        devices[1]=(octans_hid_info_t){.vid=0x03F0,.pid=flight?0x0AC1:0x01CD,.interface_num=flight?3:-1,
+            .usage_page=0xFF13,.usage=1,.input_len=62,.output_len=62,.path=L"other",.group_key="other"};
+        if (flight) strcpy(devices[1].group_key,"wireless");
+        for (int order=0; order<2; ++order) {
+            octans_hid_info_t tmp=devices[0]; devices[0]=devices[1]; devices[1]=tmp;
+            vendor_writes=packets=opens=closes=0;
+            octans_engine_t *eng=octans_engine_create(NULL);
+            CHECK(!octans_engine_poll(eng,1));
+            CHECK(opens==1 && closes==1 && vendor_writes==(hx_case<=HX_NO_CHARGE?2:1));
+            if (hx_case==HX_NOISE) CHECK(packets==32);
+            octans_device_view_t v={0};
+            int valid=hx_case<=HX_PUSH || hx_case==HX_FLIGHT;
+            CHECK(octans_engine_get_devices(eng,&v,1)==(size_t)valid);
+            if (valid) {
+                CHECK(v.kind==OCTANS_DEV_HEADSET && v.battery_percent==(flight?85:75));
+                CHECK(v.power_state==(hx_case==HX_NO_CHARGE ? OCTANS_PWR_UNKNOWN :
+                      hx_case==HX_CHARGING || hx_case==HX_PUSH ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING));
+            }
+            octans_engine_destroy(eng);
+        }
+    }
+    hx_case=0; replay=0; present=1;
+}
+
 static void test_hyperx_transport(void) {
     const uint16_t pids[] = {0x05B7, 0x0C9D, 0x08BE};
     present = replay = 1;
@@ -3489,6 +3553,7 @@ int main(void) {
     test_vendor_routes();
     test_bykc_cache(ini);
     test_hyperx_transport();
+    test_hyperx_dual_interface();
     test_zg4_replies();
     test_rose_output(ini);
     check_delayed_status(0x1411,ini);

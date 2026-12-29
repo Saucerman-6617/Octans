@@ -16797,6 +16797,59 @@ static void test_round_20261225_driver_adaptations(void) {
     }
 }
 
+static void test_hyperx_wireless_receivers(void) {
+    octans_hid_info_t h = {.vid=0x03F0,.pid=0x0FCC,.interface_num=3,
+        .usage_page=0xFF13,.usage=1,.input_len=62,.output_len=62};
+    ASSERT_EQ_INT(VAR_HX_CLOUD3_0FCC, first_matching_variant_info(&h));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+    h.pid=0x01CD; h.interface_num=-1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+    h.pid=0x0AC1; h.interface_num=3;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); /* FF13 sibling */
+    h.usage_page=0xFF90; h.usage=0xFF00; h.input_len=h.output_len=64;
+    ASSERT_EQ_INT(VAR_HX_FLIGHT2, first_matching_variant_info(&h));
+    for (int i=0; i<2; ++i) {
+        if (i) h=(octans_hid_info_t){.vid=0x03F0,.pid=0x0FCC,.interface_num=3,
+            .usage_page=0xFF13,.usage=1,.input_len=62,.output_len=62};
+        octans_hid_info_t bad=h;
+        bad.usage=0; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        bad=h; bad.is_system_exclusive=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        bad=h; bad.is_bluetooth=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        bad=h; bad.interface_num=2; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        bad=h; bad.output_len--; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        bad=h; bad.input_len++; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+        bad=h; bad.feature_len=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&bad));
+    }
+    octans_proto_reading_t r;
+    uint8_t c[62]={0x66,0x89,0x0F,0x5C,0x4B};
+    for (int event=0; event<2; ++event) {
+        octans_reading_init(&r);
+        c[1]=event ? 0x0D : 0x89;
+        c[2]=0x0F; c[3]=0x60; c[4]=75;
+        ASSERT_TRUE(octans_proto_parse_hyperx(c,62,VAR_HX_CLOUD3_0FCC,&r));
+        ASSERT_EQ_INT(75,r.battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN,r.power_state);
+        ASSERT_TRUE(!octans_proto_parse_hyperx(c,61,VAR_HX_CLOUD3_0FCC,&r));
+        c[4]=101; ASSERT_TRUE(!octans_proto_parse_hyperx(c,62,VAR_HX_CLOUD3_0FCC,&r));
+        c[2]=c[3]=c[4]=0; ASSERT_TRUE(!octans_proto_parse_hyperx(c,62,VAR_HX_CLOUD3_0FCC,&r));
+    }
+    uint8_t f[64]={0x51,2,0x55,0,0x12,0,0xB8,0x0F,1,0xFF,10};
+    const int states[]={OCTANS_PWR_DISCHARGING,OCTANS_PWR_CHARGING,OCTANS_PWR_FULL,OCTANS_PWR_UNKNOWN};
+    for (unsigned s=0; s<4; ++s) {
+        octans_reading_init(&r);
+        f[3]=(uint8_t)s;
+        ASSERT_TRUE(octans_proto_parse_hyperx(f,64,VAR_HX_FLIGHT2,&r));
+        ASSERT_EQ_INT(85,r.battery_percent);
+        ASSERT_EQ_INT(4024,r.voltage_mv);
+        ASSERT_EQ_INT(states[s],r.power_state);
+    }
+    ASSERT_TRUE(!octans_proto_parse_hyperx(f,63,VAR_HX_FLIGHT2,&r));
+    f[0]=0x50; ASSERT_TRUE(!octans_proto_parse_hyperx(f,64,VAR_HX_FLIGHT2,&r));
+    f[0]=0x51; f[2]=255; ASSERT_TRUE(!octans_proto_parse_hyperx(f,64,VAR_HX_FLIGHT2,&r));
+    memset(f+2,0,62); ASSERT_TRUE(!octans_proto_parse_hyperx(f,64,VAR_HX_FLIGHT2,&r));
+}
+
 static void test_rose_budsfeel(void) {
     static const wchar_t service[] =
         L"BTHENUM\\{0CF12D31-FAC3-4553-BD80-D6832E7B3931}_VID&000105D6_PID&000A\\A&3&001122334455_C00000000";
@@ -16843,6 +16896,7 @@ static void test_rose_budsfeel(void) {
 }
 
 int main(void) {
+    test_hyperx_wireless_receivers();
     test_rose_budsfeel();
     test_rapoo_nordic_routes();
     test_autostart_xml();
