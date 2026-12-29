@@ -1,9 +1,9 @@
 {
-  "version": "2.1.33",
-  "notes": "Octans v2.1.33 为 IQUNIX MG65 增加保护，避免刷新时误查键盘。新增部分 MelGeek MADE90 PW 无线接收器及狼蛛 F99 有线批次电量读取，改善弱水时砂浩天使识别和毒蝰终极版底座充电显示。蓝牙 Switch Pro 未显示时可在游戏外手动刷新一次。如按键异常，请断开蓝牙后重连。部分设备仍待真机复测。",
-  "sha256": "E4448C41A756766D7C8F5DBC719181D4F9DD20B76491017B4824C4ECA5F8289F",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe",
+  "version": "2.1.34",
+  "notes": "Octans v2.1.34 新增任务栏外侧间距，改善 Windows 11 居中图标跟随和 Pulsar 缩放。整理全局与设备设置，调整滑块交互。新增部分 HyperX 飓风 3 无线版和 Cloud Flight 2 Wireless 接收器的电量读取，改善拯救者 M600 开机识别与雷蛇毒蝰终极版底座充电显示。部分设备仍待真机复测。",
+  "sha256": "EA2AF20DFF629C1A6B4C9E4FDA0523684676242A8463ECA7BBAD37DC16F573E3",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

@@ -17,7 +17,7 @@
   ·
   <a href="README_EN.md">English</a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe"><b>国内高速下载</b></a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe"><b>国内高速下载</b></a>
   ·
   <a href="https://github.com/s0ng1v/Octans/releases/latest"><b>GitHub Releases</b></a>
   ·
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe"><img alt="Download v2.1.33" src="https://img.shields.io/badge/download-v2.1.33-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe"><img alt="Download v2.1.34" src="https://img.shields.io/badge/download-v2.1.34-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -59,28 +59,30 @@
 
 ## 下载与安装
 
-推荐直接下载安装程序 **`Octans-Setup-v2.1.33.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
+推荐直接下载安装程序 **`Octans-Setup-v2.1.34.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
 
 | 下载通道 | 说明 | 地址 |
 |---|---|---|
-| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.33.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
-| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.33.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.33/Octans-Setup-v2.1.33.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
+| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.34.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.34.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
 > 部分 ATK 鼠标和蓝牙 Switch Pro 手柄升级后可能需要重新固定、设置备注名和单设备偏好。
 >
 > 蓝牙 Switch Pro 手柄未显示时，可在游戏外手动刷新一次。部分手柄会切换上报模式，如按键有异常，请断开蓝牙后重连。
 
-安装包 **2.65 MiB**（2,778,858 字节），主程序 **1,030.5 KiB**，CLI **407.5 KiB**。
+安装包 **2.66 MiB**（2,786,962 字节），主程序 **1,044.5 KiB**，CLI **410 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
 > 2. 右键设备卡片、托盘图标或任务栏胶囊，可重命名或切换主题、图标、样式和大小。在「设备设置」中调整低电量警告、电量轮询间隔（默认 15 秒）和显示位置。部分设备还可以在「识别后电量读取」中选择「自动（推荐）」「仅被动监听」或「仅主动查询」。首次识别仍用自动模式。仅主动查询只使用已确认的读取方式，不会向纯被动设备发送探测指令。
 > 3. 点击面板右上角「…」→「全局设置」管理自启、更新检查和界面语言。重新选择全局主题或轮询间隔时，所有设备仅同步这一项。在「关于 Octans」中手动检查或点击更新时，Octans 会向 AtomGit 和 GitHub 查询正式版，优先下载可核验的较新版本。安装前校验 SHA-256，重启前核对主程序版本。
-> 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。开启电量数字后，在全局或设备设置中拖动「图文间距」即可实时预览，范围为 −6 至 12，默认 2。横向任务栏在负间距下将图标与文字一起居中，竖向任务栏按 0 处理负值。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。 在全局设置中开启「休眠时隐藏任务栏图标」后，设备唤醒时会自动恢复显示，休眠期间仍可从托盘查看。此项默认关闭。
-> 5. 在「全局设置」中选择「仅任务栏」或「同时显示」，再开启「自动在任务栏显示在线设备」。此项默认关闭。识别到设备时自动显示，确认断开后移除。手动固定的设备优先。取消固定会同时停用这台设备的自动显示，可在「设备设置」中重新开启「自动显示此设备」。
-> 6. 在**全局设置 → AI 适配助手**中填写厂商、型号和连接方式，多台设备会依次诊断。核对原始报文后，点击「复制提示词」交给编程助手。可滚动查看完整报告，复制时包含全部设备的记录。
-> 7. 在**设置 → 工单**中可申请适配、反馈 Bug 或提出建议。设备和 Bug 工单使用同一套只读诊断，建议无需诊断。报告不会自动上传，请在 GitHub 粘贴报告或附上完整的 .txt 文件，检查后提交。
-> 8. 单独诊断可从**全局设置 → 设备诊断**进入，入口在工单上方。也可在开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。选择设备类型和连接方式后，诊断会先记录当前状态。按提示重新插拔目标设备的接收器或连接线，蓝牙设备请断开后重连。若无法重连或未自动继续，点击「跳过并全面诊断」。随后按提示开关设备、插拔充电线，完成操作后点击确认。报告可能包含其他外设的信息，分享前请核对。不适用的步骤可跳过。要排查电量不更新，请保持 Octans 运行，在最后一步等待电量变化后再结束。
+> 4. 在全局或设备设置中选择「图标左侧」或「图标右侧」，拖动「外侧间距」调整电量图标与应用图标的距离。范围为 −10 至 64，默认 4。横向任务栏在相邻按钮有留白时可以进一步靠近，开始按钮和应用图标仍可正常点击。选择自定义位置时，拖动滑块可直接定位。
+> 5. 「图文间距」调整图案与电量数字之间的距离，范围为 −6 至 12，默认 2。横向负间距下图案和数字一起居中，竖向负值按 0 处理。使用 Pulsar 样式并关闭右侧百分比后，可用「托盘图标大小」一起缩放图案和内嵌数字。
+> 6. 任务栏胶囊可放在任务栏两端，也可调整背景透明度和圆角。Nebula 图标可跟随主题或固定为白色。开启「休眠时隐藏任务栏图标」后，休眠设备仍可从托盘查看，唤醒后会自动恢复显示。此项默认关闭。
+> 7. 在「全局设置」中选择「仅任务栏」或「同时显示」，再开启「自动在任务栏显示在线设备」。此项默认关闭。识别到设备时自动显示，确认断开后移除。手动固定的设备优先。取消固定会同时停用这台设备的自动显示，可在「设备设置」中重新开启「自动显示此设备」。
+> 8. 在**全局设置 → AI 适配助手**中填写厂商、型号和连接方式，多台设备会依次诊断。核对原始报文后，点击「复制提示词」交给编程助手。可滚动查看完整报告，复制时包含全部设备的记录。
+> 9. 在**设置 → 工单**中可申请适配、反馈 Bug 或提出建议。设备和 Bug 工单使用同一套只读诊断，建议无需诊断。报告不会自动上传，请在 GitHub 粘贴报告或附上完整的 .txt 文件，检查后提交。
+> 10. 单独诊断可从**全局设置 → 设备诊断**进入，入口在工单上方。也可在开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。选择设备类型和连接方式后，诊断会先记录当前状态。按提示重新插拔目标设备的接收器或连接线，蓝牙设备请断开后重连。若无法重连或未自动继续，点击「跳过并全面诊断」。随后按提示开关设备、插拔充电线，完成操作后点击确认。报告可能包含其他外设的信息，分享前请核对。不适用的步骤可跳过。要排查电量不更新，请保持 Octans 运行，在最后一步等待电量变化后再结束。
 
 
 
@@ -93,7 +95,7 @@
 | **罗技 Logitech / Astro** | G PRO / GPW 系列、PRO X3 SUPERSTRIKE（C54F 新接口仅第一个配对设备）、G502 / G903 / G304、MX 办公鼠键、M720 Triathlon 蓝牙鼠标；G915 / MX Keys 等键盘；G435（2.4G 接收器 `0ADF`） / G533 / G535 / G733 / G935 / PRO X / PRO X 2 LIGHTSPEED（0AF7 仅 rev0100）、**Astro A50 Gen 3/4/5/X & A20** 等无线耳机 |
 | **Apple / Beats** | **AirPods 4（已实机测通）**、AirPods 1/2/3/Pro/Pro 2/Max 与 Beats 全系无线耳机（支持左耳 / 右耳 / 充电盒独立分部件电量） |
 | **雷蛇 Razer** | 炼狱蝰蛇 V3/V4 Pro、毒蝰 V2/V3/V4 Pro、巴塞利斯蛇等鼠标；黑寡妇（含 V3 迷你无线版） / 噬魂金蝎无线键盘；影鲛终极版、旋风黑鲨 V2 Pro / V2 HyperSpeed / V3、梭鱼系列（含梭鱼 `1532:053C`、梭鱼 X `1532:0552` 接收器）与北海巨妖萌猫专业版 V3 无线耳机 |
-| **海盗船 Corsair / 赛睿 SteelSeries / HyperX / ROCCAT / AKG / 外星人** | 海盗船 Dark Core Pro SE / M75 鼠标、**K65 PLUS 键盘**、**Void v2 / Void Elite / Virtuoso SE·XT·Max / HS80 Max·RGB 耳机**；赛睿 Aerox / Rival 3 鼠标、**Apex Pro TKL / Mini 无线键盘**、Arctis 1 / 7 / 7+ / 9 / Pro / Nova 3·5·7·Pro·Elite / **GameBuds & GameBuds X**；HyperX 飓风 Cloud II（HP & **Kingston**）/ III / Alpha / Flight 耳机与 **Pulsefire Haste** 鼠标；**ROCCAT Syn Max Air**；**AKG N9 Hybrid**；**外星人 AW920H / Pro 键盘** |
+| **海盗船 Corsair / 赛睿 SteelSeries / HyperX / ROCCAT / AKG / 外星人** | 海盗船 Dark Core Pro SE / M75 鼠标、**K65 PLUS 键盘**、**Void v2 / Void Elite / Virtuoso SE·XT·Max / HS80 Max·RGB 耳机**；赛睿 Aerox / Rival 3 鼠标、**Apex Pro TKL / Mini 无线键盘**、Arctis 1 / 7 / 7+ / 9 / Pro / Nova 3·5·7·Pro·Elite / **GameBuds & GameBuds X**；HyperX Cloud II（HP & **Kingston**）/ III（含部分飓风 3 无线版）/ Alpha / Flight / Flight 2 Wireless 耳机与 **Pulsefire Haste** 鼠标；**ROCCAT Syn Max Air**；**AKG N9 Hybrid**；**外星人 AW920H / Pro 键盘** |
 | **华硕 ASUS ROG & TUF / 联想 Lenovo / 微星 MSI / 酷冷至尊 Cooler Master** | 华硕 ROG **龙鳞 Harpe Ace Mini / OMNI 接收器** / 月刃 / 战刃鼠标、游侠 Scope RX TKL / Scope II 96 / Azoth / Claymore II / Falchion 键盘、**ROG Cetra Open Wireless / ROG Delta II / ROG Strix Go 2.4 / ROG Pelta 破风（2.4G）/ TUF H3 无线耳机**；联想 **拯救者 Legion M600 / M600s / M600s Qi**、**Legion M6X 系列（M6X S / SE / L）**、**M6X Pro / Pro 8K（2.4G）** 与 VoIP 耳机；**微星 VERSA 300 Elite / VERSA PRO / Clutch GM31 · GM41**；**酷冷至尊 MM712 / MM731** |
 | **索尼 Sony / Jabra / Poly / Turtle Beach / Skullcandy / JBL / iKF / 音珀 EPOS / 水月雨 / 斐风 / 觅声 Misiom** | 索尼 **INZONE Buds / INZONE H9（初代）/ INZONE H9 II·H5·H6 Air** / PULSE 3D；**Jabra Link 380 / 390**；**Poly BT600**；**乌龟海岸 Stealth Pro II / 600 PC Gen 3 / 700 Gen 3 / Atlas Air**；**Skullcandy PLYR / 720**；JBL **Quantum 810 / 910**；**iKF（V11 Pro / V11 Pro 2.0 / King G / A30 幻影等）**；音珀 H3PRO；**水月雨 GM01 Pro**；斐风 HT6；**觅声 Misiom（白羊座 Pro / Aries Ultra / 阿尔法 Pro / 天蝎座）**；Audeze Maxwell |
 | **樱桃 Cherry / 七彩虹 Colorful / 腹灵 FL-ESPORTS / 杜伽 / 高斯 / 狼途 LANGTU / 新盟 XINMENG / 珂芝 KZZI / 贱驴 / 维咖 WEIKAV / 首席玩家 / IQUNIX / Keychron / 洛斐 / NuPhy / Red Square / 八位堂** | **樱桃 MX 8.3 TKL / MX 3.0S Wireless**、**MW5500** 与 **XTRFY 无线鼠标**；**七彩虹青羽 98 Pro**；**腹灵 FL980 V2 Pro / FL980 V2 / FL980 V3 / CMK75 / CMK98 / FL750**；杜伽无线键盘；**高斯 XS75T / XS98T（2.4G） / GS3075T / GS3104T PRO / GS3108T PRO 旧版（2.4G）**；**狼途 T87 / T87 Ultra / T88 / LT95 (V2) / LT75 (Pro) / F88 / L99**；**新盟 XINMENG M87 Pro V2（2.4G）**；**珂芝 KZZI（K98 Pro / K75 V2 / I75 / Z75 / Z98 等）**；**贱驴 JamesDonkey**；**维咖 WEIKAV NUT75**；**首席玩家 1STPLAYER NEO108 V2**；IQUNIX 无线键鼠；**Keychron 渴创 M3（1K/4K/8K）全系鼠标**与无线键盘、洛斐 Flow Lite84 / Hyzen、**NuPhy WH80**、**Red Square Alumix TKL**、**八位堂 Retro 87 / Retro 108 / Ultimate 2** 及 VIA/QMK 电池键盘 |
@@ -128,7 +130,7 @@
 ### 技术实现与极致轻量设计
 
 - **纯原生零依赖**：后端协议引擎采用纯 C11，界面采用 Win32 + Direct2D / DirectWrite 轻量软件渲染（彻底避免常驻加载 D3D11 / GPU 驱动模块，同时对非输入窗口解绑 IME 防止输入法 DLL 注入）；无 Electron / Chromium / WebView2 / .NET / `libstdc++` 运行时依赖。
-- **超小体积**：桌面主程序 `Octans.exe` 仅约 **1,030.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **407.5 KiB**。
+- **超小体积**：桌面主程序 `Octans.exe` 仅约 **1,044.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **410 KiB**。
 - **按需释放与零静态网络导入**：面板关闭后自动释放离屏缓冲并触发工作集回收；PE 导入表零网络 DLL 静态依赖，仅在检查或下载更新时按需动态加载 `winhttp.dll` 与 `bcrypt.dll` 并在完成后立即卸载。
 
 ### 目录结构
@@ -142,7 +144,7 @@ cli/        独立无头命令行工具（支持 list --json、test-rule、list-
 include/    后端与 UI 稳定 C ABI 头文件与版本定义
 assets/     Octans 品牌视觉资产与多分辨率图标
 installer/  Inno Setup 安装脚本与一键打包脚本
-tests/      协议解析、扫描回放、协议表匹配、多端去重、ABI、设置布局、低电量通知与更新器测试（14730 项检查）
+tests/      协议解析、扫描回放、协议表匹配、多端去重、ABI、设置布局、低电量通知与更新器测试（15633 项检查）
 ```
 
 ### 从源码构建
@@ -150,10 +152,10 @@ tests/      协议解析、扫描回放、协议表匹配、多端去重、ABI�
 需要 Windows 10/11 与 LLVM-MinGW (UCRT) 工具链（打包安装程序需 Inno Setup 6）：
 
 ```powershell
-# 一键编译命令行工具、运行 14730 项检查并构建 build\Octans.exe
+# 一键编译命令行工具、运行 15633 项检查并构建 build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.33.exe）
+# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.34.exe）
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # 单独编译并预览无硬件 UI Demo
