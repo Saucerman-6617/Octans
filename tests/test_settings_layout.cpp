@@ -92,15 +92,20 @@ int main() {
                 s.nebula_pos = (flags & 2) != 0;
                 s.numbers_pos = (flags & 4) != 0;
                 s.background_pos = (flags & 8) != 0;
-                s.fixed_pos = (flags & 16) != 0;
+                s.prefs.capsule_anchor = flags & 16 ? ANCHOR_CUSTOM : ANCHOR_BEFORE_APPS;
+                s.prefs.capsule_numbers = s.numbers_pos > 0;
+                s.prefs.capsule_background = s.background_pos > 0;
                 LayoutSettings(s, flags & 1 ? 600.f : 1080.f);
                 const auto &r = s.rc_sleep;
                 int hit = HitTestSettings(s, (r.left + r.right) / 2, (r.top + r.bottom) / 2);
                 if (device ? hit == SET_HIT_HIDE_SLEEPING :
                     (hit != SET_HIT_HIDE_SLEEPING || r.bottom - r.top < 28 ||
                      r.top < s.rc_display_mode.bottom || r.bottom > s.rc_details.top)) return 1;
-                if (s.rc_details.bottom > s.rc_poll_interval.top ||
-                    s.rc_poll_interval.bottom >= s.logical_h) return 2;
+                if (device ? (s.rc_alert.bottom >= s.rc_poll_interval.top ||
+                              s.rc_poll_interval.bottom >= s.rc_display_card.top ||
+                              s.rc_details.bottom >= s.logical_h) :
+                             (s.rc_details.bottom > s.rc_poll_interval.top ||
+                              s.rc_poll_interval.bottom >= s.logical_h)) return 2;
                 const auto &a = s.rc_auto_bar;
                 const bool offered = mode && (!device || device == 2);
                 if ((a.right > 0) != offered || (offered &&
@@ -108,7 +113,57 @@ int main() {
                      a.top < s.rc_display_mode.bottom || a.bottom - a.top < 28 ||
                      a.bottom > (device ? s.rc_details.top : r.top)))) return 3;
                 if (s.query_mode >= 0 && (s.rc_poll_interval.bottom > s.rc_query_mode.top ||
-                    s.rc_query_mode.bottom >= s.logical_h)) return 5;
+                    s.rc_query_mode.bottom >= s.rc_display_card.top)) return 5;
+                if (device && mode && (s.rc_display_card.bottom >= s.rc_appearance.top ||
+                    s.rc_appearance.top >= s.rc_numbers.top || s.rc_transparency.bottom > s.rc_appearance.bottom)) return 6;
+                if (mode) {
+                    s.focused_hit = SET_HIT_ANCHOR;
+                    const int next = NextSettingsHit(s, false);
+                    if (next != (flags & 16 ? SET_HIT_CAPSULE_SLIDER : SET_HIT_MARGIN)) return 7;
+                    s.focused_hit = next;
+                    if (NextSettingsHit(s, true) != SET_HIT_ANCHOR || NextSettingsHit(s, false) != SET_HIT_NUMBERS ||
+                        s.rc_anchor.bottom >= s.rc_slider.top || s.rc_slider.bottom > s.rc_numbers.top) return 8;
+                }
+                if (!(flags & 16)) {
+                    const float cy = (s.rc_slider.top + s.rc_slider.bottom) * .5f;
+                    if ((HitTestSettings(s, OptionLeft(s), cy) == SET_HIT_MARGIN) != (mode != 0)) return 9;
+                    s.drag_hit = SET_HIT_MARGIN;
+                    if (OptionAt(s, OptionLeft(s)) || OptionAt(s, SliderRight(s)) != kMaxCapsuleMargin ||
+                        OptionField(s.drag_hit) != DISP_MARGIN) return 10;
+                    OptionValue(s.prefs, SET_HIT_MARGIN) = 0;
+                    if (s.prefs.capsule_margin || s.prefs.capsule_gap != kDefaultCapsuleGap) return 11;
+                }
+                ++checked;
+            }
+        }
+    }
+    // Every integer on the preset slider must be reachable, even with the
+    // wider English/Russian captions. Custom travel shares the same row.
+    for (int lang = 0; lang < UI_LANG_COUNT; ++lang) {
+        st.language = static_cast<UiLanguage>(lang);
+        for (bool device : {false, true}) {
+            SettingsState s{};
+            if (device) s.id[0] = 'a';
+            s.prefs.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
+            s.expanded = s.background_pos = s.numbers_pos = 1;
+            for (int anchor = ANCHOR_AUTO; anchor <= ANCHOR_LAST; ++anchor) {
+                s.prefs.capsule_anchor = static_cast<CapsuleAnchor>(anchor);
+                LayoutSettings(s, 600);
+                s.focused_hit = SET_HIT_ANCHOR;
+                const bool custom = anchor == ANCHOR_CUSTOM;
+                if (NextSettingsHit(s, false) != (custom ? SET_HIT_CAPSULE_SLIDER : SET_HIT_MARGIN)) return 12;
+                const float y = (s.rc_slider.top + s.rc_slider.bottom) / 2;
+                if (custom) {
+                    if (HitTestSettings(s, OptionLeft(s), y) == SET_HIT_MARGIN) return 13;
+                } else {
+                    s.drag_hit = SET_HIT_MARGIN;
+                    const float left = OptionLeft(s), right = SliderRight(s);
+                    if (right - left < kMaxCapsuleMargin) return 14;
+                    for (int v = 0; v <= kMaxCapsuleMargin; ++v) {
+                        const float x = roundf(left + (right - left) * v / kMaxCapsuleMargin);
+                        if (HitTestSettings(s, x, y) != SET_HIT_MARGIN || OptionAt(s, x) != v) return 15;
+                    }
+                }
                 ++checked;
             }
         }

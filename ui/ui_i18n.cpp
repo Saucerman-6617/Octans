@@ -311,11 +311,15 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     /* STR_HIDE_SLEEPING_CAPSULES */
     { L"休眠时隐藏任务栏图标", L"休眠時隱藏工作列圖示", L"Hide sleeping devices", L"スリープ中は非表示", L"절전 중 아이콘 숨기기", L"Скрывать спящие" },
     /* STR_CAPSULE_NUMBERS */
-    { L"显示右侧电量数字", L"顯示右側電量數字", L"Show percentage", L"残量の数値を表示", L"배터리 수치 표시", L"Показать проценты" },
+    { L"显示电量数字", L"顯示電量數字", L"Show percentage", L"残量の数値を表示", L"배터리 수치 표시", L"Показать проценты" },
     /* STR_CAPSULE_BOLD */
-    { L"加粗电量数字", L"加粗電量數字", L"Bold percentage", L"数値を太字にする", L"수치 굵게 표시", L"Жирные цифры" },
+    { L"数字加粗", L"數字加粗", L"Bold percentage", L"数値を太字にする", L"수치 굵게 표시", L"Жирные цифры" },
     /* STR_CAPSULE_BG */
     { L"显示胶囊背景", L"顯示膠囊背景", L"Show background", L"背景を表示", L"배경 표시", L"Показать фон" },
+    /* STR_CAPSULE_MARGIN */
+    { L"外侧间距", L"外側間距", L"Outer gap", L"外側の余白", L"바깥 여백", L"Отступ" },
+    /* STR_TASKBAR_APPEARANCE */
+    { L"任务栏外观", L"工作列外觀", L"Taskbar appearance", L"タスクバーの外観", L"작업 표시줄 모양", L"Вид на панели задач" },
     /* STR_CAPSULE_GAP */
     { L"图文间距", L"圖文間距", L"Icon gap", L"表示間隔", L"표시 간격", L"Интервал" },
     /* STR_CAPSULE_RADIUS */
@@ -496,6 +500,7 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"重测失败，已保留上次报告", L"重測失敗，已保留上次報告", L"Retry failed. Prior report kept.", L"再診断に失敗。前回の記録を保持", L"재검사 실패. 이전 기록 유지", L"Ошибка. Прошлый отчёт сохранён." },
     { L"已保留之前的报告，请继续诊断当前设备。", L"已保留先前的報告，請繼續診斷目前裝置。", L"Reports kept. Retry the current device.", L"前の結果を保持しました。診断を再開できます。", L"이전 결과가 저장됐습니다. 현재 기기를 다시 검사하세요.", L"Отчёты сохранены. Повторите проверку." },
     { L"设备诊断", L"裝置診斷", L"Device diagnostics", L"機器診断", L"기기 진단", L"Диагностика устройств" },
+    { L"电量与提醒", L"電量與提醒", L"Battery and alerts", L"バッテリーと通知", L"배터리 및 알림", L"Батарея и оповещения" },
 };
 
 const wchar_t *Tr(StrId id) {

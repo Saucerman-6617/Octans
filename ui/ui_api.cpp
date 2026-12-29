@@ -112,6 +112,7 @@ static constexpr void CopyDisplayFields(DisplayPrefs &dst, const DisplayPrefs &s
         dst.capsule_anchor = src.capsule_anchor;
         dst.capsule_position = src.capsule_position;
     }
+    if (mask & DISP_MARGIN) dst.capsule_margin = src.capsule_margin;
     if (mask & DISP_GAP) dst.capsule_gap = src.capsule_gap;
     if (mask & DISP_NUMBERS) dst.capsule_numbers = src.capsule_numbers;
     if (mask & DISP_BOLD) dst.capsule_bold = src.capsule_bold;
@@ -125,17 +126,19 @@ static constexpr bool CheckDisplayOverrides() {
     local.capsule_anchor = ANCHOR_CUSTOM;
     local.capsule_position = 345678;
     local.capsule_gap = 0;
+    local.capsule_margin = 0;
     local.capsule_bold = true;
     local.capsule_numbers = false;
     local.taskbar_display[0] = L'B';
     global.capsule_roundness = 25;
     // A global bold change removes only the weight override.
-    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN | DISP_GAP;
+    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN | DISP_GAP | DISP_MARGIN;
     DisplayPrefs effective = global;
     CopyDisplayFields(effective, local, fields & ~DISP_BOLD);
     return effective.display_mode == DISPLAY_MODE_TASKBAR_ONLY && effective.taskbar_display[0] == L'B' &&
            effective.capsule_position == 345678 && effective.capsule_anchor == ANCHOR_CUSTOM &&
            !effective.capsule_bold && !effective.capsule_numbers && effective.capsule_roundness == 25 &&
+           effective.capsule_margin == 0 && global.capsule_margin == kDefaultCapsuleMargin &&
            effective.capsule_gap == 0 && global.capsule_gap == kDefaultCapsuleGap &&
            global.display_mode == DISPLAY_MODE_TRAY_ONLY && global.capsule_numbers;
 }
@@ -195,6 +198,9 @@ static void StoreDisplay(const DeviceDisplay &entry) {
         static_cast<int>(p.display_mode), p.capsule_anchor, p.capsule_position, p.capsule_numbers,
         p.capsule_bold, p.capsule_background, p.capsule_roundness, p.capsule_transparency, p.theme_mode, p.nebula_white, gap, p.taskbar_display);
     WritePrivateProfileStringW(L"DeviceDisplay", key, display_mask ? value : nullptr, ini);
+    // Keep the legacy display row readable, including optional signed icon gaps.
+    _snwprintf(value, 159, L"%d", p.capsule_margin);
+    WritePrivateProfileStringW(L"DeviceMargin", key, (entry.mask & DISP_MARGIN) ? value : nullptr, ini);
 }
 
 static void LoadDeviceDisplays(const wchar_t *ini) {
@@ -240,20 +246,26 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         else entry->mask &= ~DISP_GAP;
         wcscpy(p.taskbar_display, data);
     }
-    GetPrivateProfileSectionW(L"DevicePoll", rows, ARRAYSIZE(rows), ini);
-    for (wchar_t *row = rows, *next; *row; row = next) {
-        next = row + wcslen(row) + 1;
-        wchar_t *value = wcschr(row, L'=');
-        if (!value) continue;
-        *value++ = 0;
-        int seconds = _wtoi(value);
-        char id[64] = {};
-        if (seconds < 15 || seconds > 300 || !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
-        if (auto *entry = FindDisplay(id, true)) {
-            entry->mask |= DISP_POLL;
-            entry->prefs.poll_interval_seconds = seconds;
+    auto load_option = [&](const wchar_t *section, unsigned field, int low, int high, int DisplayPrefs::*member) {
+        GetPrivateProfileSectionW(section, rows, ARRAYSIZE(rows), ini);
+        for (wchar_t *row = rows, *next; *row; row = next) {
+            next = row + wcslen(row) + 1;
+            wchar_t *value = wcschr(row, L'=');
+            if (!value) continue;
+            *value++ = 0;
+            wchar_t *end = nullptr;
+            const long n = wcstol(value, &end, 10);
+            char id[64] = {};
+            if (end == value || *end || n < low || n > high ||
+                !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
+            if (auto *entry = FindDisplay(id, true)) {
+                entry->mask |= field;
+                entry->prefs.*member = static_cast<int>(n);
+            }
         }
-    }
+    };
+    load_option(L"DevicePoll", DISP_POLL, 15, 300, &DisplayPrefs::poll_interval_seconds);
+    load_option(L"DeviceMargin", DISP_MARGIN, 0, kMaxCapsuleMargin, &DisplayPrefs::capsule_margin);
 }
 
 static void LoadUiConfig() {
@@ -304,6 +316,8 @@ static void LoadUiConfig() {
     g_state.auto_count = 0;
     g_state.hide_sleeping_capsules = GetPrivateProfileIntW(L"UI", L"HideSleepingCapsules", 0, ini) != 0;
     g_state.capsule_numbers = GetPrivateProfileIntW(L"UI", L"CapsuleNumbers", 1, ini) != 0;
+    const UINT margin = GetPrivateProfileIntW(L"UI", L"CapsuleMargin", kDefaultCapsuleMargin, ini);
+    g_state.capsule_margin = margin <= kMaxCapsuleMargin ? static_cast<int>(margin) : kDefaultCapsuleMargin;
     const int gap = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleGap", kDefaultCapsuleGap, ini));
     g_state.capsule_gap = gap >= kMinCapsuleGap && gap <= kMaxCapsuleGap ? gap : kDefaultCapsuleGap;
     g_state.capsule_bold = GetPrivateProfileIntW(L"UI", L"CapsuleBold", 0, ini) != 0;
@@ -545,6 +559,8 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"CapsuleNumbers", g_state.capsule_numbers ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBold", g_state.capsule_bold ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBackground", g_state.capsule_background ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", g_state.capsule_margin);
+    WritePrivateProfileStringW(L"UI", L"CapsuleMargin", buf, ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_gap);
     WritePrivateProfileStringW(L"UI", L"CapsuleGap", buf, ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_roundness);

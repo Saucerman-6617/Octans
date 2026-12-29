@@ -330,6 +330,8 @@ enum CapsuleAnchor : uint8_t {
 constexpr int kMinCapsuleGap = -6;
 constexpr int kDefaultCapsuleGap = 2;
 constexpr int kMaxCapsuleGap = 12;
+constexpr int kDefaultCapsuleMargin = 4;
+constexpr int kMaxCapsuleMargin = 64;
 
 struct DisplayPrefs {
     BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
@@ -340,6 +342,7 @@ struct DisplayPrefs {
     bool capsule_bold = false;
     bool capsule_background = true;
     int capsule_gap = kDefaultCapsuleGap;
+    int capsule_margin = kDefaultCapsuleMargin;
     int capsule_roundness = 100;
     int capsule_transparency = 0;
     ThemeMode theme_mode = THEME_MODE_SYSTEM;
@@ -351,7 +354,8 @@ enum DisplayField : unsigned {
     DISP_MODE = 1, DISP_SCREEN = 2, DISP_POSITION = 4, DISP_NUMBERS = 8,
     DISP_BOLD = 16, DISP_BACKGROUND = 32, DISP_ROUNDNESS = 64, DISP_TRANSPARENCY = 128,
     DISP_THEME = 256, DISP_INK = 512, DISP_POLL = 1024, DISP_GAP = 2048,
-    DISP_ALL = 1023 | DISP_GAP // Poll intervals are stored separately.
+    DISP_MARGIN = 4096,
+    DISP_ALL = 1023 | DISP_GAP // Poll intervals and outer margins have their own INI sections.
 };
 
 struct DeviceDisplay {

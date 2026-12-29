@@ -102,10 +102,13 @@ struct TaskbarGaps {
 static constexpr int kBeforeApps = kPositionScale + 1, kAfterApps = kPositionScale + 2;
 
 static constexpr LONG PreferredEnd(Span bar, Span space, LONG extent, LONG gap,
-                                   int position, const TaskbarGaps &gaps) {
-    if (position < 0) return space.end - gap;
+                                   int position, const TaskbarGaps &gaps, LONG margin = -1) {
+    // Select a free interval before applying extra clearance. A large preference
+    // must never push a capsule across the app list or make it disappear.
+    if (margin < 0) margin = gap;
+    if (position < 0 || (position > kPositionScale && gaps.apps.first >= gaps.apps.end))
+        return std::max(space.first + gap + extent, space.end - margin);
     const LONG travel = bar.end - bar.first - extent - gap * 2;
-    if (position > kPositionScale && gaps.apps.first >= gaps.apps.end) return space.end - gap;
     const LONG desired = position == kBeforeApps ? gaps.apps.first - gap :
         position == kAfterApps ? gaps.apps.end + gap + extent :
         bar.first + gap + extent +
@@ -116,9 +119,17 @@ static constexpr LONG PreferredEnd(Span bar, Span space, LONG extent, LONG gap,
         if (g.end - g.first < extent + 2 * gap) continue;
         const LONG candidate = std::clamp(desired, g.first + gap + extent, g.end - gap);
         const LONG dist = candidate > desired ? candidate - desired : desired - candidate;
-        if (dist < (best > desired ? best - desired : desired - best)) best = candidate;
+        if (dist < (best > desired ? best - desired : desired - best)) {
+            best = candidate;
+            space = g;
+        }
     }
-    return best;
+    if (margin == gap) return best;
+    // On fallback to the opposite side of the apps, use the facing edge.
+    const bool from_start = position == 0 ||
+        (position > kPositionScale && space.first >= gaps.apps.end);
+    return from_start ? std::min(space.end - gap, space.first + extent + margin)
+                      : std::max(space.first + gap + extent, space.end - margin);
 }
 
 static constexpr bool CheckPreferredEnd() {
@@ -140,7 +151,16 @@ static constexpr bool CheckTaskbarPresets() {
            PreferredEnd(bar, space, 80, 5, kAfterApps, gaps) == -1075 &&
            PreferredEnd(bar, space, 80, 5, kPositionScale, gaps) == -975 &&
            PreferredEnd(bar, space, 185, 5, kAfterApps, gaps) == -1725 &&
-           PreferredEnd(bar, space, 80, 5, kBeforeApps, {}) == -1725;
+           PreferredEnd(bar, space, 80, 5, kBeforeApps, {}) == -1725 &&
+           PreferredEnd(bar, space, 80, 5, kBeforeApps, gaps, 0) == -1720 &&
+           PreferredEnd(bar, space, 80, 5, kAfterApps, gaps, 0) == -1080 &&
+           PreferredEnd(bar, space, 80, 5, kBeforeApps, gaps, 80) == -1800 &&
+           PreferredEnd(bar, space, 80, 5, kAfterApps, gaps, 80) == -1000 &&
+           PreferredEnd(bar, space, 80, 5, 0, gaps, 0) == -1910 &&
+           PreferredEnd(bar, space, 80, 5, kPositionScale, gaps, 0) == -970 &&
+           PreferredEnd(bar, space, 80, 5, -1, gaps, 0) == -1720 &&
+           PreferredEnd(bar, space, 175, 5, kAfterApps, gaps, 80) == -975 &&
+           PreferredEnd(bar, space, 185, 5, kAfterApps, gaps, 80) == -1800;
 }
 static_assert(CheckTaskbarPresets());
 
@@ -533,11 +553,20 @@ static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
         LONG item_len = item_span.end - item_span.first;
         if (bar_len > 0 && item_len * 100 >= bar_len * 85) continue;
         if (items.used == ARRAYSIZE(items.occupied)) return false;
-        items.occupied[items.used++] = item_span;
         if (read_ids && type == UIA_ButtonControlTypeId) {
             BSTR id = nullptr;
             if (SUCCEEDED(element->get_CachedAutomationId(&id)) && id) {
-                if (!_wcsnicmp(id, L"Appid:", 6) || !wcscmp(id, L"StartButton") ||
+                const bool start = !wcscmp(id, L"StartButton");
+                if (start && !vertical) {
+                    // At fractional DPI the XAML bounds can start one pixel
+                    // inside the native button. Never borrow that click area.
+                    RECT button = {};
+                    const HWND proxy = FindWindowExW(GetAncestor(taskbar, GA_ROOT), nullptr, L"Start", nullptr);
+                    if (proxy && GetWindowRect(proxy, &button) && button.left >= bar.left &&
+                        button.left < item_span.first && item_span.first - button.left <= 2)
+                        item_span.first = button.left;
+                }
+                if (!_wcsnicmp(id, L"Appid:", 6) || start ||
                     !wcscmp(id, L"SearchButton") || !wcscmp(id, L"TaskViewButton")) {
                     auto &apps = items.apps;
                     if (apps.end <= apps.first) apps = item_span;
@@ -547,6 +576,7 @@ static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
                 release(id);
             }
         }
+        items.occupied[items.used++] = item_span;
     }
     return true;
 }
@@ -1101,6 +1131,14 @@ static int OptionFor(const TaskbarWidget &w, const BatteryCapsule &item, unsigne
     return w.preview_field == field && PreviewMatches(w, item) ? w.preview_value : saved;
 }
 
+static int MarginFor(const TaskbarWidget &w, const BatteryCapsule &item, UINT dpi) {
+    // The custom travel slider already specifies an absolute location.
+    const bool custom = item.prefs.capsule_anchor == ANCHOR_CUSTOM ||
+        (w.preview_position >= 0 && PreviewMatches(w, item));
+    return MulDiv(custom ? kDefaultCapsuleMargin :
+                  OptionFor(w, item, DISP_MARGIN, item.prefs.capsule_margin), dpi, 96);
+}
+
 static int GapFor(const TaskbarWidget &w, const BatteryCapsule &item) {
     return OptionFor(w, item, DISP_GAP, item.prefs.capsule_gap);
 }
@@ -1228,20 +1266,28 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
             const bool moving = moving_id[0] && !strcmp(w.items[i].device_id, moving_id);
             if (pass != (w.items[i].automatic ? 3 : 0) + (moving ? 2 : pos < 0 ? 0 : 1)) continue;
             const Span space = LargestGap(gaps);
-            LONG extent = 0;
+            const bool leading = pos == 0 || (pos == kAfterApps && gaps.apps.first < gaps.apps.end);
+            LONG extent = 0, margin = 0;
             size_t group[MAX_DEVICES], n = 0;
             for (size_t j = i; j < w.count; ++j) {
                 if (placed[j] || w.items[j].automatic != w.items[i].automatic ||
                     PositionFor(w, w.items[j]) != pos) continue;
                 if (!moving && moving_id[0] && !strcmp(w.items[j].device_id, moving_id)) continue;
-                LONG next = extent + (n ? gap : 0) + lengths[j];
-                if (next + 2 * gap > space.end - space.first) break;
+                // Keep pin order. All requested margins are measured from
+                // the same edge, without adding space between neighbours.
+                const LONG inset = extent + (n ? gap : 0);
+                const LONG next = inset + lengths[j];
+                const LONG requested = MarginFor(w, w.items[j], dpi);
+                const LONG outer = leading ? std::max(margin, requested - inset)
+                                           : std::max(requested, margin - (next - extent));
+                if (next + 2 * std::min<LONG>(gap, outer) > space.end - space.first) break;
+                margin = outer;
                 group[n++] = j;
                 extent = next;
                 if (moving) break;
             }
             if (!n) continue;
-            LONG end = PreferredEnd(bar, space, extent, gap, pos, gaps);
+            LONG end = PreferredEnd(bar, space, extent, std::min<LONG>(gap, margin), pos, gaps, margin);
             LONG start = end - extent;
             Reserve(gaps, {start,end});
             for (size_t k = 0; k < n; ++k) {
@@ -1893,7 +1939,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
         EnsureAboveTaskbar(widget, bar);
         return;
     }
-    const int gap = MulDiv(4, dpi, 96);
+    const int gap = MulDiv(kDefaultCapsuleMargin, dpi, 96);
     const unsigned before = VisibleMask(widget);
     const RECT bounds = PlaceCapsules(widget, vertical, dpi, thickness, gap);
     if (IsRectEmpty(&bounds)) {
@@ -1964,21 +2010,23 @@ static void SetCapsuleHover(TaskbarWidget &widget, int index) {
 // #300: Explorer moves the native Start child to its destination before the
 // XAML animation finishes. Only translate a group already touching that edge.
 static constexpr bool CanFollowStart(Span space, Span group, LONG edge, LONG target,
-                                     int gap, int limit) {
-    return space.end == edge && group.end + gap == edge && group.first >= space.first + gap &&
+                                     int gap, int limit, int margin) {
+    return space.end == edge && group.end + margin == edge && group.first >= space.first + gap &&
            target != edge && target - edge <= limit && edge - target <= limit &&
            group.first + target - edge >= space.first + gap;
 }
-static_assert(CanFollowStart({20,300}, {196,296}, 300, 278, 4, 96) &&
-              CanFollowStart({20,278}, {174,274}, 278, 300, 4, 96) &&
-              !CanFollowStart({20,300}, {37,296}, 300, 278, 4, 96) &&
-              !CanFollowStart({20,300}, {196,296}, 310, 288, 4, 96) &&
-              !CanFollowStart({20,300}, {196,296}, 300, 450, 4, 96));
+static_assert(CanFollowStart({20,300}, {196,296}, 300, 278, 4, 96, 4) &&
+              CanFollowStart({20,278}, {174,274}, 278, 300, 4, 96, 4) &&
+              !CanFollowStart({20,300}, {37,296}, 300, 278, 4, 96, 4) &&
+              !CanFollowStart({20,300}, {196,296}, 310, 288, 4, 96, 4) &&
+              !CanFollowStart({20,300}, {196,296}, 300, 450, 4, 96, 4) &&
+              CanFollowStart({20,300}, {200,300}, 300, 278, 4, 96, 0) &&
+              CanFollowStart({20,300}, {136,236}, 300, 278, 4, 96, 64));
 
 static bool TryFollowStart(TaskbarWidget &w, LONG old, const RECT &button) {
     RECT bar;
     if (!w.available || !w.has_layout || w.vertical ||
-        w.suspended_layout || w.preset_changed || w.preview_position >= 0 || w.moving_id[0] ||
+        w.suspended_layout || w.preset_changed || w.preview_position >= 0 || (w.moving_id[0] && w.count > 1) ||
         (w.motion_start && !w.following_start) || w.pressed_index >= 0 || w.rpressed_index >= 0 ||
         w.cached_space_bar != w.tracked_bar || !w.cached_space_valid || !w.cached_gaps.count) return false;
     // The Win11 Start proxy can be hidden even while XAML is visible.
@@ -1986,11 +2034,17 @@ static bool TryFollowStart(TaskbarWidget &w, LONG old, const RECT &button) {
         button.left <= bar.left || button.right > bar.right || button.top >= bar.bottom ||
         button.bottom <= bar.top || button.right <= button.left) return false;
     RECT group = {};
+    LONG margin = 0;
     for (size_t i = 0; i < w.count; ++i) {
         const auto &item = w.items[i];
         const int pos = PositionFor(w, item);
         if ((pos != -1 && pos != kBeforeApps) || IsRectEmpty(&item.cell)) return false;
         UnionRect(&group, &group, w.following_start ? &item.to : &item.cell);
+    }
+    for (size_t i = 0; i < w.count; ++i) {
+        const auto &item = w.items[i];
+        const auto &cell = w.following_start ? item.to : item.cell;
+        margin = std::max(margin, MarginFor(w, item, w.dpi) - (group.right - cell.right));
     }
     auto &gaps = w.cached_gaps;
     const LONG edge = gaps.apps.first;
@@ -2000,7 +2054,7 @@ static bool TryFollowStart(TaskbarWidget &w, LONG old, const RECT &button) {
     for (size_t i = 0; i < gaps.count; ++i) {
         auto &space = gaps.items[i];
         if (!CanFollowStart(space, AlongTaskbar(group, false), edge, target, w.gap,
-                            MulDiv(96, w.dpi, 96))) continue;
+                            MulDiv(96, w.dpi, 96), margin)) continue;
         // Ignore a snapshot taken before the move. Recheck all the buttons
         // once they settle, including the other edge of the app list.
         AcquireSRWLockExclusive(&w.probe_lock);
@@ -2029,7 +2083,7 @@ static bool TryFollowStart(TaskbarWidget &w, LONG old, const RECT &button) {
             auto &item = w.items[j];
             item.from = item.cell;
             item.to = item.cell;
-            OffsetRect(&item.to, target - w.gap - w.bounds.right, 0);
+            OffsetRect(&item.to, target - margin - w.bounds.right, 0);
         }
         w.cross_gap = false;
         w.following_start = true;
@@ -2332,8 +2386,9 @@ void PreviewTaskbarOption(int value, const char *id, unsigned field) {
         strcpy(w->preview_id, id ? id : "");
         w->preview_field = value == kNoSliderValue ? 0 : field;
         w->preview_value = value;
-        w->dirty = true;
-        if (field == DISP_GAP) {
+        if (field != DISP_MARGIN) w->dirty = true;
+        else if (w->motion_start) EndMotion(*w);
+        if (field == DISP_GAP || field == DISP_MARGIN) {
             if (w->cached_space_valid) RefreshWidget(*w, true);
         } else if (w->has_layout) RedrawWidgetNow(*w);
     }
@@ -2559,6 +2614,7 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
     widget.dark = dark;
     if (UpdateCapsuleContrast(widget)) changed = true;
 
+    bool margin_changed = false;
     for (size_t i = 0; i < count; ++i) {
         BatteryCapsule &item = widget.items[i];
         bool is_logo = (items[i].device == nullptr);
@@ -2611,6 +2667,7 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             changed = true;
             item.rendered_px = 0;
         }
+        if (old.capsule_margin != p.capsule_margin && p.capsule_anchor != ANCHOR_CUSTOM) margin_changed = true;
         if (old.capsule_gap != p.capsule_gap && p.capsule_numbers && !is_logo) changed = true;
         item.prefs = p;
         item.is_logo = is_logo;
@@ -2638,10 +2695,9 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
     }
     widget.count = count;
 
-    if (changed || widget.dirty || !widget.available) {
-        widget.dirty = true;
-        RefreshWidget(widget, false);
-    }
+    if (changed || !widget.available) widget.dirty = true;
+    if (margin_changed && widget.motion_start) EndMotion(widget);
+    if (widget.dirty || margin_changed) RefreshWidget(widget, false);
     if (tip_changed && widget.tip_visible && widget.tip_index >= 0 &&
         static_cast<size_t>(widget.tip_index) < widget.visible) {
         ShowCapsuleTooltip(widget, widget.tip_index);
