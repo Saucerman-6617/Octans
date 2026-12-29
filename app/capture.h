@@ -5,6 +5,12 @@
 DWORD WINAPI octans_capture_run(void *arg);
 int octans_capture_data_page(unsigned page);
 int octans_capture_stream_input(const octans_hid_info_t *info, int focused);
+struct _HIDP_VALUE_CAPS;
+int octans_capture_gm55_descriptor(const struct _HIDP_VALUE_CAPS *values, unsigned count,
+                                  unsigned buttons, unsigned input_len);
+static inline int octans_capture_gm55_report(int focused, unsigned len, unsigned id) {
+    return focused && len == 64 && id == 2;
+}
 
 int octans_capture_groups(octans_target_t *out, const octans_hid_info_t *hid,
                           const octans_hid_topology_t *topo, size_t n, const octans_diag_request_t *req);

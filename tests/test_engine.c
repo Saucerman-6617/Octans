@@ -27,6 +27,8 @@
 #include "../include/octans_agent_prompt.h"
 #include "../include/octans_fb_hmac_win.h"
 #include "../app/capture.h"
+#include <hidsdi.h>
+#include <hidpi.h>
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
@@ -10141,6 +10143,37 @@ static void test_diagnostic_receivers(void) {
     ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&h));
     ASSERT_TRUE(!octans_capture_data_page(0x008C) && !octans_capture_stream_input(&h,0));
     ASSERT_TRUE(octans_capture_stream_input(&h,1));
+    // A targeted GM55 diagnostic must never admit mixed input or keep
+    // recording after the user switches away from this receiver.
+    HIDP_VALUE_CAPS value = {.UsagePage=0x008C, .ReportID=2, .BitSize=8, .ReportCount=63};
+    value.NotRange.Usage = 2;
+    ASSERT_TRUE(octans_capture_gm55_descriptor(&value,1,0,64));
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(NULL,0,0,64));
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&value,2,0,64));
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&value,1,1,64));
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&value,1,0,63));
+    value.NotRange.Usage = 1;
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&value,1,0,64));
+    value.IsRange = TRUE;
+    value.Range.UsageMin = value.Range.UsageMax = 2;
+    ASSERT_TRUE(octans_capture_gm55_descriptor(&value,1,0,64));
+    value.Range.UsageMax = 3;
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&value,1,0,64));
+    value.Range.UsageMax = 2;
+    HIDP_VALUE_CAPS bad = value;
+    bad.ReportID = 3;
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&bad,1,0,64));
+    bad = value; bad.UsagePage = 7;
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&bad,1,0,64));
+    bad = value; bad.BitSize = 16;
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&bad,1,0,64));
+    bad = value; bad.ReportCount = 62;
+    ASSERT_TRUE(!octans_capture_gm55_descriptor(&bad,1,0,64));
+    ASSERT_TRUE(octans_capture_gm55_report(1,64,2));
+    ASSERT_TRUE(!octans_capture_gm55_report(0,64,2));
+    ASSERT_TRUE(!octans_capture_gm55_report(1,63,2));
+    ASSERT_TRUE(!octans_capture_gm55_report(1,65,2));
+    ASSERT_TRUE(!octans_capture_gm55_report(1,64,1));
     h.input_len=63;
     ASSERT_TRUE(!octans_capture_stream_input(&h,1));
     h.input_len=64;

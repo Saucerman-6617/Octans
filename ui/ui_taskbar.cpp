@@ -319,19 +319,41 @@ static RECT InkRect(const BatteryCapsule &item) {
 
 // Keep the outer limits of the original hit area. Inner boundaries follow
 // the visible icons so a click cannot select the device next to it.
-static RECT InputRect(const TaskbarWidget &w, size_t i) {
-    const auto &item = w.items[i];
+static constexpr RECT CapsuleInputRect(const BatteryCapsule *items, size_t count, size_t i) {
+    const auto &item = items[i];
     RECT r = item.cell;
     if (item.ink_shift) {
-        for (size_t j = 0; j < w.count; ++j) {
-            const auto &other = w.items[j];
-            if (other.ink_shift != item.ink_shift || IsRectEmpty(&other.cell)) continue;
+        for (size_t j = 0; j < count; ++j) {
+            const auto &other = items[j];
+            if (other.ink_shift != item.ink_shift || other.cell.left >= other.cell.right ||
+                other.cell.top >= other.cell.bottom) continue;
             if (other.cell.left < item.cell.left) r.left = item.cell.left + item.ink_shift;
             if (other.cell.left > item.cell.left) r.right = item.cell.right + item.ink_shift;
         }
     }
     return r;
 }
+
+static RECT InputRect(const TaskbarWidget &w, size_t i) {
+    return CapsuleInputRect(w.items, w.count, i);
+}
+
+static constexpr bool CheckCapsuleInput() {
+    BatteryCapsule cells[4] = {};
+    for (LONG shift : {-10L, 0L, 10L}) {
+        // Deliberately shuffled. A hidden neighbour must not extend the hit area.
+        for (auto &item : cells) item.ink_shift = shift;
+        cells[0].cell = {84, 0, 114, 26};
+        cells[1].cell = {16, 0, 46, 26};
+        cells[2].cell = {50, 0, 80, 26};
+        const RECT left = CapsuleInputRect(cells, 4, 1), mid = CapsuleInputRect(cells, 4, 2);
+        const RECT right = CapsuleInputRect(cells, 4, 0);
+        if (left.left != 16 || left.right != 46 + shift || mid.left != 50 + shift ||
+            mid.right != 80 + shift || right.left != 84 + shift || right.right != 114) return false;
+    }
+    return true;
+}
+static_assert(CheckCapsuleInput());
 
 static int HitCapsule(const TaskbarWidget &w, int x, int y) {
     POINT pt = {w.bounds.left + x, w.bounds.top + y};
@@ -1460,6 +1482,17 @@ static void CloseInkWindow(TaskbarWidget &w) {
     w.ink_left = 0;
 }
 
+static void ShowInkWindow(const TaskbarWidget &w) {
+    if (!w.ink_window || IsWindowVisible(w.ink_window) || !IsWindowVisible(w.window)) return;
+    // A newly created topmost layer can start above an already open Shell
+    // popup. Put it immediately above its own hit window, without moving that
+    // window or activating either one. A later refresh retries a lost neighbour.
+    HWND prev = GetWindow(w.window, GW_HWNDPREV);
+    UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+    if (!prev || prev == w.ink_window) flags |= SWP_NOZORDER;
+    SetWindowPos(w.ink_window, prev, 0, 0, 0, 0, flags);
+}
+
 // Only negative margins need separate pixels and input. A layered, mouse-
 // transparent owned window lets Explorer receive the clicks in its padding.
 // Reuse the existing DIB for the hit mask, including fully transparent styles.
@@ -1485,8 +1518,7 @@ static bool PresentWidget(TaskbarWidget &w, const RECT &hit, const RECT &bounds,
         origin.x = -w.ink_left;
     }
     if (!UpdateLayeredWindow(w.window, nullptr, &at, &size, dc, &origin, 0, &blend, ULW_ALPHA)) return false;
-    if (w.ink_window && !IsWindowVisible(w.ink_window) && IsWindowVisible(w.window))
-        ShowWindow(w.ink_window, SW_SHOWNOACTIVATE);
+    ShowInkWindow(w);
     return true;
 }
 
@@ -1833,8 +1865,7 @@ static bool EnsureAboveTaskbar(TaskbarWidget &widget, HWND bar) {
     const UINT flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
     if (!IsWindowVisible(window))
         SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | SWP_SHOWWINDOW | SWP_NOZORDER);
-    if (widget.ink_window && !IsWindowVisible(widget.ink_window) && IsWindowVisible(window))
-        ShowWindow(widget.ink_window, SW_SHOWNOACTIVATE);
+    ShowInkWindow(widget);
     if (now < widget.retry_order_ms) return IsWindowVisible(window) != FALSE;
     if (!widget.local_owner && widget.owner_bar != bar) widget.retry_order_ms = now + 5000;
 

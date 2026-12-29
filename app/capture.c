@@ -209,7 +209,7 @@ static DWORD WINAPI listen_proc(void *arg) {
         }
         if (!n) { error = ERROR_NO_DATA; break; }
         int focused = read_flag(&ch->focused);
-        if (focused_only ? (focused && n == 64 && buf[0] == 2) : (ch->safe_input[buf[0]] || focused))
+        if (focused_only ? octans_capture_gm55_report(focused, n, buf[0]) : (ch->safe_input[buf[0]] || focused))
             record(ch, 0, buf, n);
         else ++ch->excluded;
     }
@@ -264,6 +264,13 @@ static int allowed_ids(BYTE ids[256], const HIDP_VALUE_CAPS *vc, unsigned nv,
     return any;
 }
 
+int octans_capture_gm55_descriptor(const HIDP_VALUE_CAPS *v, unsigned count, unsigned buttons,
+                                  unsigned input_len) {
+    return v && count == 1 && !buttons && input_len == 64 && v->ReportID == 2 && v->UsagePage == 0x008C &&
+           (v->IsRange ? v->Range.UsageMin == 2 && v->Range.UsageMax == 2 : v->NotRange.Usage == 2) &&
+           v->BitSize == 8 && v->ReportCount == 63;
+}
+
 static int input_filter(channel_t *ch) {
     PHIDP_PREPARSED_DATA pp = ch->dev.preparsed;
     HIDP_CAPS caps;
@@ -276,10 +283,7 @@ static int input_filter(channel_t *ch) {
              (!nb || (bc && HidP_GetButtonCaps(HidP_Input,bc,&nb,pp)==HIDP_STATUS_SUCCESS));
     int watch = ok && allowed_ids(ch->safe_input,vc,nv,bc,nb);
     if (!telemetry_input(&ch->info)) {
-        watch = ok && nv == 1 && !nb && vc[0].ReportID == 2 && vc[0].UsagePage == 0x008C &&
-                (vc[0].IsRange ? vc[0].Range.UsageMin == 2 && vc[0].Range.UsageMax == 2
-                               : vc[0].NotRange.Usage == 2) &&
-                vc[0].BitSize == 8 && vc[0].ReportCount == 63 && ch->dev.input_len == 64;
+        watch = ok && octans_capture_gm55_descriptor(vc, nv, nb, ch->dev.input_len);
     }
     // Preserve unknown input IDs on exclusively vendor-data collections.
     if (ok && octans_capture_data_page(ch->info.usage_page)) {

@@ -85,7 +85,7 @@ struct SettingsState {
     float nebula_pos = 0;
     struct Transition {
         float from = 0, to = -1, elapsed = 0;
-    } details, numbers, background, nebula;
+    } details, sleep_row, numbers, background, nebula;
     DisplayPrefs prefs;
     HWND hwnd = nullptr;
     HWND owner = nullptr;
@@ -123,7 +123,7 @@ struct SettingsState {
     float auto_target = 0.0f;
     float auto_bar_pos = 0, auto_bar_target = 0;
     D2D1_RECT_F rc_auto_bar = {};
-    float sleep_pos = 0;
+    float sleep_pos = 0, sleep_height = 0;
     D2D1_RECT_F rc_sleep = {};
     float upd_pos = 0.0f;
     float upd_target = 0.0f;
@@ -210,6 +210,15 @@ static bool HasTaskbarPinOverride() {
     return false;
 }
 
+static bool ShowSleepRow(const SettingsState &s) {
+    return !s.id[0] && (s.prefs.display_mode != DISPLAY_MODE_TRAY_ONLY || HasTaskbarPinOverride());
+}
+
+static void InitModeLayout(SettingsState &s) {
+    s.expanded = s.prefs.display_mode == DISPLAY_MODE_TRAY_ONLY ? 0.f : 1.f;
+    s.sleep_height = ShowSleepRow(s) ? 1.f : 0.f;
+}
+
 static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const bool device = s.id[0] != 0;
     const float device_width = std::max(DeviceSettingsWidth, DeviceTitleEnd(GetState().language) + 148.f);
@@ -250,7 +259,9 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
                                 tr_r, s.rc_theme_row.bottom - (compact ? 2 : 3)));
     }
     const float option_h = compact ? 26 : 30;
-    const float dropdown = small;
+    // Global translations can stack two lines, including after a live language
+    // change. Keep the measured window height stable and leave 32 DIP for text.
+    const float dropdown = device ? small : (compact ? 38.f : 40.f);
     const float card_gap = compact ? 8 : 10;
     auto card_row = [&](float top, float h) { return MakeRect(card_l + 4, top + 3, card_r - 4, top + h - 3); };
 
@@ -283,9 +294,8 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float inset = card_l + 4;
     s.rc_auto_bar = offer_auto && s.expanded > .98f ? MakeRect(inset, mode_end + 2, w - inset, after_auto - 2)
                                                     : D2D1_RECT_F{};
-    const float sleep = device ? 0.f : (s.expanded < 1 && HasTaskbarPinOverride() ? 1.f : s.expanded);
-    const float top = after_auto + small * sleep;
-    s.rc_sleep = sleep > .98f ? MakeRect(inset, after_auto + 2, w - inset, top - 2) : D2D1_RECT_F{};
+    const float top = after_auto + small * s.sleep_height;
+    s.rc_sleep = s.sleep_height > .98f ? MakeRect(inset, after_auto + 2, w - inset, top - 2) : D2D1_RECT_F{};
     const float radius_h = option_h * s.background_pos;
     const float digits_h = (small + option_h) * s.numbers_pos;
     auto detail = [&](float y0, float h) { return MakeRect(inset, y0 + 3, w - inset, y0 + h - 3); };
@@ -1758,6 +1768,9 @@ static void StepSettingsAnim(SettingsState &s) {
         if (x < 1.f) active = true;
     };
     resize(s.details, s.expanded, s.prefs.display_mode != DISPLAY_MODE_TRAY_ONLY);
+    // A taskbar pin can already make this row visible before the global mode
+    // changes. Clearing the pin's mode override must not collapse the row.
+    if (!s.id[0]) resize(s.sleep_row, s.sleep_height, ShowSleepRow(s));
     resize(s.numbers, s.numbers_pos, s.prefs.capsule_numbers);
     resize(s.background, s.background_pos, s.prefs.capsule_background);
     resize(s.nebula, s.nebula_pos, UsesNebula(s.id));
@@ -1868,7 +1881,7 @@ static int NextSettingsHit(const SettingsState &s, bool reverse) {
     if (device && UsesNebula(s.id)) order[n++] = SET_HIT_NEBULA;
     const bool bar = s.prefs.display_mode != DISPLAY_MODE_TRAY_ONLY;
     if (bar && OffersAutoTaskbar(s)) order[n++] = SET_HIT_AUTO_TASKBAR;
-    if (!device && (bar || HasTaskbarPinOverride())) order[n++] = SET_HIT_HIDE_SLEEPING;
+    if (ShowSleepRow(s)) order[n++] = SET_HIT_HIDE_SLEEPING;
     if (bar) {
         order[n++] = SET_HIT_TASKBAR_MONITOR;
         order[n++] = SET_HIT_ANCHOR;
@@ -2529,10 +2542,11 @@ bool ShowSettingsDialog(HWND owner, const char *device_id) {
     // Use maximum height only to choose a density that still fits when expanded.
     s.layout_limit = max_logical_h;
     s.nebula_pos = s.expanded = s.numbers_pos = s.background_pos = 1;
+    s.sleep_height = s.id[0] ? 0.f : 1.f;
     LayoutSettings(s, s.layout_limit);
     const float expanded_h = s.logical_h;
     s.nebula_pos = UsesNebula(s.id) ? 1.f : 0.f;
-    s.expanded = s.prefs.display_mode == DISPLAY_MODE_TRAY_ONLY ? 0.f : 1.f;
+    InitModeLayout(s);
     s.mode_pos = static_cast<float>(s.prefs.display_mode);
     s.numbers_pos = s.prefs.capsule_numbers ? 1.f : 0.f;
     s.background_pos = s.prefs.capsule_background ? 1.f : 0.f;

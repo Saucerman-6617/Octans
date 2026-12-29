@@ -103,6 +103,28 @@ int main() {
     ChangeMode(global, DISPLAY_MODE_TRAY_ONLY);
     CHECK_AUTO(!HasTaskbarPinOverride() && DisplayFor("a").display_mode == DISPLAY_MODE_TRAY_ONLY &&
                DisplayFor("a").capsule_gap == -4 && IsDevicePinned(st, "a"));
+    // In tray-only mode a pinned device can keep the sleep switch visible.
+    // Changing the global mode clears its override before the first frame.
+    for (auto mode : {DISPLAY_MODE_TASKBAR_ONLY, DISPLAY_MODE_BOTH}) {
+        ChangeMode(local, DISPLAY_MODE_TASKBAR_ONLY);
+        InitModeLayout(global);
+        LayoutSettings(global, 600);
+        const float bottom = global.rc_display_card.bottom;
+        global.focused_hit = SET_HIT_DISPLAY_MODE;
+        CHECK_AUTO(!global.expanded && global.rc_sleep.right > 0 &&
+                   NextSettingsHit(global, false) == SET_HIT_HIDE_SLEEPING);
+        ChangeMode(global, mode);
+        CHECK_AUTO(!HasTaskbarPinOverride() && ShowSleepRow(global));
+        for (float progress : {0.f, .02f, .2f, .85f, 1.f}) {
+            global.expanded = progress;
+            LayoutSettings(global, 600);
+            const auto &r = global.rc_sleep;
+            CHECK_AUTO(r.right > 0 && global.rc_display_card.bottom >= bottom &&
+                       HitTestSettings(global, (r.left + r.right) / 2, (r.top + r.bottom) / 2) == SET_HIT_HIDE_SLEEPING);
+        }
+        ChangeMode(global, DISPLAY_MODE_TRAY_ONLY);
+        CHECK_AUTO(!ShowSleepRow(global));
+    }
     // A seventeenth device must not replace the first device's alert or icon.
     st.kind_override_count = st.alert_config_count = MAX_DEVICES;
     strcpy(st.kind_overrides[0].id, "first");
@@ -136,7 +158,7 @@ int main() {
                 if (device >= 2) s.query_mode = 0;
                 s.width_scale = 1.f;
                 s.prefs.display_mode = static_cast<BatteryDisplayMode>(mode);
-                s.expanded = mode ? 1.f : 0.f;
+                InitModeLayout(s);
                 s.nebula_pos = (flags & 2) != 0;
                 s.numbers_pos = (flags & 4) != 0;
                 s.background_pos = (flags & 8) != 0;
@@ -208,7 +230,19 @@ int main() {
             SettingsState s{};
             if (device) s.id[0] = 'a';
             s.prefs.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
-            s.expanded = s.background_pos = s.numbers_pos = 1;
+            InitModeLayout(s);
+            s.background_pos = s.numbers_pos = 1;
+            if (!device) {
+                s.nebula_pos = 1;
+                for (float limit : {600.f, 1080.f}) {
+                    LayoutSettings(s, limit);
+                    for (auto row : {s.rc_poll_interval, s.rc_nebula, s.rc_taskbar_monitor, s.rc_anchor}) {
+                        const float mid = (row.top + row.bottom) / 2;
+                        if (mid - 16 < row.top || mid + 15 > row.bottom) return 19;
+                        ++checked;
+                    }
+                }
+            }
             for (int anchor = ANCHOR_AUTO; anchor <= ANCHOR_LAST; ++anchor) {
                 s.prefs.capsule_anchor = static_cast<CapsuleAnchor>(anchor);
                 LayoutSettings(s, 600);
