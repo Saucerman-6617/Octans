@@ -1175,6 +1175,13 @@ static void EndMotion(TaskbarWidget &w) {
     w.preset_changed = false;
 }
 
+// A completed slide still needs its final shell measurement. A cancelled
+// slide or a hidden taskbar must not keep suppressing regular measurements.
+static void StopSettling(TaskbarWidget &w) {
+    if (w.settling && w.window) KillTimer(w.window, kTimerSettle);
+    w.settling = false;
+}
+
 // A switch across occupied pixels fades out at the old anchor, then in at the new one.
 // A short move within one empty interval can safely slide without crossing an app.
 static RECT PlacementFrame(TaskbarWidget &w) {
@@ -1676,6 +1683,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
 static void SuspendLayout(TaskbarWidget &widget) {
     if (widget.suspended_layout) return;
     EndMotion(widget);
+    StopSettling(widget);
     widget.suspended_layout = true;
     widget.span_history.waiting = false;
     widget.span_history.miss_since = 0;
@@ -1761,6 +1769,7 @@ static void EnsureBarHooks(TaskbarWidget &widget, HWND bar) {
 
 static void HideUnavailableWidget(TaskbarWidget &widget, bool prev_available, bool notify_availability_change) {
     EndMotion(widget);
+    StopSettling(widget);
     widget.available = false;
     widget.has_layout = false;
     widget.suspended_layout = false;
@@ -1966,32 +1975,28 @@ static_assert(CanFollowStart({20,300}, {196,296}, 300, 278, 4, 96) &&
               !CanFollowStart({20,300}, {196,296}, 310, 288, 4, 96) &&
               !CanFollowStart({20,300}, {196,296}, 300, 450, 4, 96));
 
-static void FollowStart(TaskbarWidget &w, HWND start) {
-    RECT button, bar;
-    if (!start || start != w.start_button || GetParent(start) != w.tracked_bar ||
-        !GetWindowRect(start, &button)) return;
-    const LONG old = w.start_left;
-    w.start_left = button.left;
-    if (old == button.left || !w.available || !w.has_layout || w.vertical ||
+static bool TryFollowStart(TaskbarWidget &w, LONG old, const RECT &button) {
+    RECT bar;
+    if (!w.available || !w.has_layout || w.vertical ||
         w.suspended_layout || w.preset_changed || w.preview_position >= 0 || w.moving_id[0] ||
         (w.motion_start && !w.following_start) || w.pressed_index >= 0 || w.rpressed_index >= 0 ||
-        w.cached_space_bar != w.tracked_bar || !w.cached_space_valid || !w.cached_gaps.count) return;
+        w.cached_space_bar != w.tracked_bar || !w.cached_space_valid || !w.cached_gaps.count) return false;
     // The Win11 Start proxy can be hidden even while XAML is visible.
     if (!IsWindowVisible(w.tracked_bar) || !GetWindowRect(w.tracked_bar, &bar) || !EqualRect(&bar, &w.bar_rect) ||
         button.left <= bar.left || button.right > bar.right || button.top >= bar.bottom ||
-        button.bottom <= bar.top || button.right <= button.left) return;
+        button.bottom <= bar.top || button.right <= button.left) return false;
     RECT group = {};
     for (size_t i = 0; i < w.count; ++i) {
         const auto &item = w.items[i];
         const int pos = PositionFor(w, item);
-        if ((pos != -1 && pos != kBeforeApps) || IsRectEmpty(&item.cell)) return;
+        if ((pos != -1 && pos != kBeforeApps) || IsRectEmpty(&item.cell)) return false;
         UnionRect(&group, &group, w.following_start ? &item.to : &item.cell);
     }
     auto &gaps = w.cached_gaps;
     const LONG edge = gaps.apps.first;
     const LONG target = button.left;
     // Never infer an edge from Start if another control preceded it in UIA.
-    if (abs(old - edge) > MulDiv(3, w.dpi, 96) || target >= gaps.apps.end || abs(target - edge) < 2) return;
+    if (abs(old - edge) > MulDiv(3, w.dpi, 96) || target >= gaps.apps.end || abs(target - edge) < 2) return false;
     for (size_t i = 0; i < gaps.count; ++i) {
         auto &space = gaps.items[i];
         if (!CanFollowStart(space, AlongTaskbar(group, false), edge, target, w.gap,
@@ -2005,7 +2010,7 @@ static void FollowStart(TaskbarWidget &w, HWND start) {
             w.probe_pending = w.probe_res_valid = false;
         }
         ReleaseSRWLockExclusive(&w.probe_lock);
-        if (popup) return;
+        if (popup) return false;
         w.settling = SetTimer(w.window, kTimerSettle, 700, nullptr) != 0;
         if (w.cached_space.end == edge) w.cached_space.end = target;
         space.end = gaps.apps.first = target;
@@ -2017,7 +2022,7 @@ static void FollowStart(TaskbarWidget &w, HWND start) {
         const UINT delay = target > edge ? 330 : 35;
         if (!ClientAnimationsEnabled() || !SetTimer(w.window, kTimerStart, delay, nullptr)) {
             RefreshWidget(w, true);
-            return;
+            return true;
         }
         HideCapsuleTooltip(w);
         for (size_t j = 0; j < w.count; ++j) {
@@ -2029,8 +2034,29 @@ static void FollowStart(TaskbarWidget &w, HWND start) {
         w.cross_gap = false;
         w.following_start = true;
         w.motion_start = GetTickCount64();
-        return;
+        return true;
     }
+    return false;
+}
+
+static void FollowStart(TaskbarWidget &w, HWND start) {
+    if (!start || start != w.start_button) return;
+    RECT button;
+    if (GetParent(start) == w.tracked_bar && GetWindowRect(start, &button)) {
+        const LONG old = w.start_left;
+        if (old == button.left) return;
+        w.start_left = button.left;
+        if (TryFollowStart(w, old, button)) return;
+    }
+    if (!w.following_start && !w.settling) return;
+    // A second move no longer fits. Discard the provisional gap as well as
+    // the old target, otherwise the next placement can jump back over Start.
+    if (w.following_start) EndMotion(w);
+    StopSettling(w);
+    w.cached_space_valid = false;
+    w.probe_fg_dirty = true;
+    w.last_probe_req_ms = 0;
+    RefreshWidget(w, true);
 }
 
 static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2047,6 +2073,8 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
             if (wp == kTimerStart) {
                 KillTimer(window, kTimerStart);
                 if (widget.following_start) {
+                    HideCapsuleTooltip(widget);
+                    if (widget.hover_index >= 0) SetTimer(window, kTimerTooltip, 260, nullptr);
                     widget.motion_start = GetTickCount64();
                     if (!SetTimer(window, kTimerPlacement, 15, nullptr)) {
                         EndMotion(widget);
@@ -2056,8 +2084,8 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 return 0;
             }
             if (wp == kTimerSettle) {
-                KillTimer(window, kTimerSettle);
-                widget.settling = false;
+                if (!widget.settling) return 0;
+                StopSettling(widget);
                 if (widget.has_layout && !widget.suspended_layout) {
                     widget.probe_fg_dirty = true;
                     widget.last_probe_req_ms = 0;
@@ -2076,6 +2104,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 return 0;
             }
             if (wp == kTimerTooltip) {
+                if (widget.following_start) return 0;
                 KillTimer(window, kTimerTooltip);
                 if (widget.hover_index >= 0 && !GetState().modal_open) {
                     ShowCapsuleTooltip(widget, widget.hover_index);
@@ -2087,7 +2116,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
         case WM_NCDESTROY:
             if (window == widget.window) {
                 EndMotion(widget);
-                widget.settling = false;
+                StopSettling(widget);
                 widget.window = nullptr;
                 widget.owner_bar = nullptr;
                 widget.tracked_bar = nullptr;
