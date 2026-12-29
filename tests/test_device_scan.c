@@ -2635,6 +2635,37 @@ static void test_bykc_cache(const wchar_t *ini) {
     replay=bykc_drop=0;
 }
 
+static void test_rk_r75_pro_rejected_battery(void) {
+    octans_hid_info_t rk = {.vid=0x342D, .pid=0xE487, .version=0x2004, .interface_num=2,
+        .usage_page=0xFF60, .usage=0x61, .input_len=33, .output_len=33,
+        .product=L"RK2.4G Dongle", .manufacturer=L"Hangsheng", .path=L"vendor", .group_key="rk"};
+    const proto_entry_t *via = NULL;
+    for (size_t i=0; i<g_protocols_count; ++i)
+        if (g_protocols[i].variant == VAR_KB_VIA_RAW &&
+            octans_dec16(g_protocols[i].pid, 2u) == 0xFFFF) via = &g_protocols[i];
+    CHECK(via && octans_proto_skip_generic_iface(&rk) && !octans_proto_matches_iface(via, &rk));
+    octans_hid_info_t other = rk;
+    other.version++;
+    CHECK(octans_proto_matches_iface(via, &other));
+    other = rk;
+    wcscpy(other.product, L"Other keyboard");
+    CHECK(octans_proto_matches_iface(via, &other));
+    other = rk;
+    other.interface_num = 3;
+    CHECK(octans_proto_matches_iface(via, &other));
+    devices[0] = rk;
+    present = replay = 1;
+    vendor_writes = opens = closes = 0;
+    octans_engine_t *eng = octans_engine_create(NULL);
+    octans_proto_reading_t b = {0};
+    CHECK(!octans_proto_query_iface(via, devices, 0, 0, &b));
+    for (int i=0; i<3; ++i) CHECK(!octans_engine_poll(eng, i!=1));
+    octans_device_view_t v = {0};
+    CHECK(!opens && !vendor_writes && !octans_engine_get_devices(eng, &v, 1));
+    octans_engine_destroy(eng);
+    replay = 0;
+}
+
 static void test_hyperx_dual_interface(void) {
     present=2; replay=1;
     for (hx_case=HX_REPLY;hx_case<=HX_FLIGHT_SILENT;++hx_case) {
@@ -3553,6 +3584,7 @@ int main(void) {
     test_vendor_routes();
     test_bykc_cache(ini);
     test_hyperx_transport();
+    test_rk_r75_pro_rejected_battery();
     test_hyperx_dual_interface();
     test_zg4_replies();
     test_rose_output(ini);

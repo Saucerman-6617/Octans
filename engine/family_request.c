@@ -7484,7 +7484,18 @@ static int g87_event_sibling(const octans_hid_info_t *h, const octans_hid_info_t
     return 0;
 }
 
+/* #305: this R75 Pro rejects both VIA battery requests. Its protocol
+ * version reply contains no battery data. Keep other revisions eligible. */
+static int rk_r75_pro_no_battery(const octans_hid_info_t *h) {
+    return h->vid == 0x342D && h->pid == 0xE487 && h->version == 0x2004 &&
+           !h->is_bluetooth && h->interface_num == 2 &&
+           h->usage_page == 0xFF60 && h->usage == 0x0061 &&
+           h->input_len == 33 && h->output_len == 33 &&
+           !_wcsicmp(h->product, L"RK2.4G Dongle");
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    if (rk_r75_pro_no_battery(info)) return 1;
     if (info->vid == 0x3854 && info->pid == 0x0303) return 1;
     if (info->vid == 0x362D && (info->pid == 0xD028 || info->pid == 0xD204)) return 1;
     if (dareu_0037_tg(info) || g87_event_iface(info)) return 1;
@@ -13892,7 +13903,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
          e->variant == VAR_HX_FLIGHT2 || e->variant == VAR_INDEP_MELGEEK_MADE90 ||
          (info->vid == 0x3854 && info->pid == 0x0303)) &&
         !octans_proto_matches_iface(e, info)) return 0;
-    if (is_flydigi_cooler(info) || iqunix_group(info, ifaces, iface_count) ||
+    if (rk_r75_pro_no_battery(info) || is_flydigi_cooler(info) || iqunix_group(info, ifaces, iface_count) ||
         octans_f99_route(info, ifaces, iface_count) ||
         g87_event_sibling(info, ifaces, iface_count)) return 0;
     if (octans_ths319pro(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info)) return 0;
