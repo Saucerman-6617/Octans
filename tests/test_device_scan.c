@@ -113,8 +113,9 @@ static uint8_t zg4_seq;
 static int cetra_mask, model_reads;
 static int identity_result, identity_reads, identity_k1;
 static int bykc_reads, bykc_drop, vendor_writes, vendor_silent;
+static int viper_case, viper_tx, viper_cmd;
 enum { HX_REPLY=1, HX_CHARGING, HX_NO_CHARGE, HX_PUSH, HX_DISCONNECT, HX_SILENT,
-       HX_UNPLUG, HX_NOISE, HX_FLIGHT, HX_FLIGHT_SILENT };
+       HX_UNPLUG, HX_ZERO_REPLY, HX_NOISE, HX_FLIGHT, HX_FLIGHT_SILENT };
 static int hx_case;
 static const struct falcon_reply { uint8_t request, len, data[64]; } *falcon_rx;
 static int sim25_mode, sim25_writes, sim25_wait, sim25_reply_pct, sim25_reply_wired;
@@ -123,7 +124,32 @@ static size_t sim25_last_len[8];
 static int sim25_pulse[2];
 static uint8_t sim25_pulse_raw[2];
 
+int __wrap_octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *b, size_t n) {
+    if (!viper_case || n != 91 || dev->feature_len != 91) return -1;
+    CHECK(!b[0] && b[2]<31 && b[6]==2 && b[7]==7 && b[8]==(vendor_writes==1 ? 0x80 : 0x84));
+    if (vendor_writes) CHECK(b[2]==(viper_tx+1)%31);
+    ++vendor_writes;
+    viper_tx=b[2];
+    viper_cmd=b[8];
+    return 0;
+}
+
 int __wrap_octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t id, uint8_t *b, size_t n) {
+    if (viper_case && n==91) {
+        CHECK(id==0 && vendor_writes && dev->feature_len==91);
+        memset(b,0,n);
+        b[1]=2; b[2]=(uint8_t)viper_tx; b[6]=2; b[7]=7; b[8]=(uint8_t)viper_cmd;
+        if (viper_cmd==0x80) {
+            b[10]=249;
+            if (viper_case==8) b[9]=1;
+        } else if (vendor_writes==1 || viper_case==7) {
+            const uint8_t statuses[]={0,0,3,4,5,2,2,3,4};
+            b[1]=statuses[viper_case];
+            b[10]=viper_case==6 ? 2 : 0;
+        } else b[10]=1;
+        b[89]=b[6]^b[7]^b[8]^b[9]^b[10];
+        return (int)n;
+    }
     if (!identity_result) return -1;
     CHECK(!dev->can_write && id == 6 && n == 8);
     ++identity_reads;
@@ -162,6 +188,12 @@ int __wrap_octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *b, size
 
 int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
     memset(dev, 0, sizeof(*dev));
+    if (viper_case && !wcscmp(path,L"viper")) {
+        CHECK(!wr && !rd);
+        dev->feature_len=91;
+        ++opens;
+        return 0;
+    }
     if (by_query == 2 && !wcscmp(path,L"g87-ff04")) {
         CHECK(wr != rd);
         if (wr) {
@@ -242,7 +274,7 @@ void __wrap_octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count) 
 }
 void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
     if (by_query==2 && dev->last_error==88) ++g87_writer_closes;
-    if (dev->can_read) ++closes;
+    if (dev->can_read || (viper_case && dev->feature_len==91)) ++closes;
     memset(dev, 0, sizeof(*dev));
 }
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
@@ -423,12 +455,14 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
         if (hx_case==HX_SILENT || hx_case==HX_FLIGHT_SILENT) return 0;
         if (hx_case==HX_UNPLUG) return -1;
         if (hx_case==HX_FLIGHT) {
-            if (packets==1) b[0]=0x53;
+            if (packets==1) { b[0]=0x51; b[1]=2; } /* No voltage yet. */
+            else if (packets==2) b[0]=0x53;
             else memcpy(b,(uint8_t[]){0x51,2,0x55,0,0x12,0,0xB8,0x0F,1,0xFF,10},11);
             return 64;
         }
         b[0]=0x66;
-        if (hx_case==HX_NOISE || packets==1) b[1]=0x84;
+        if (hx_case==HX_ZERO_REPLY) b[1]=0x89;
+        else if (hx_case==HX_NOISE || packets==1) b[1]=0x84;
         else if (hx_case==HX_DISCONNECT) b[1]=0x0D;
         else if (hx_case==HX_PUSH && packets==2) { b[1]=0x0C; b[2]=1; }
         else if (vendor_writes==1) {
@@ -1556,7 +1590,8 @@ static void test_puck_activity(void) {
 
 static int property_reads, property_pct;
 int __wrap_octans_usb_battery(const octans_hid_info_t *info) {
-    CHECK(info->vid == 0x1EA7 || info->vid == 0x0D8C || octans_ths319pro(info));
+    CHECK(info->vid == 0x1EA7 || info->vid == 0x0D8C || octans_ths319pro(info) ||
+          octans_ganss_b5_receiver(info) || octans_gm55_receiver(info));
     ++property_reads;
     return property_pct;
 }
@@ -1606,6 +1641,43 @@ static void test_windows_battery(void) {
     }
     devices[0]=original;
     mouse=old_mouse;
+}
+
+static void test_windows_only_receivers(void) {
+    octans_hid_info_t saved = devices[0];
+    present = replay = 1;
+    for (int epz=0; epz<2; ++epz) {
+        devices[0] = epz ? (octans_hid_info_t){.vid=0x1024,.pid=0x8087,.version=0x0100,
+            .interface_num=3,.usage_page=0x008C,.usage=1,.input_len=64,.output_len=64,
+            .group_key="epz",.path=L"audio",.manufacturer=L"Generic",.product=L"EPZ GM55"} :
+            (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.version=0x0200,.interface_num=2,
+            .usage_page=0xFFB5,.usage=1,.input_len=8,.output_len=8,
+            .group_key="b5",.path=L"keyboard",.product=L"USB Dongle"};
+        CHECK(octans_proto_skip_generic_iface(devices));
+        octans_engine_t *eng=octans_engine_create(NULL);
+        octans_device_view_t v;
+        property_reads=opens=closes=vendor_writes=0;
+        const int values[]={-1,0,255,101,1,100};
+        for (size_t n=0; n<ARRAYSIZE(values); ++n) {
+            property_pct=values[n];
+            CHECK(!octans_engine_poll(eng,1));
+            CHECK(octans_engine_get_devices(eng,&v,1)==(n>=4));
+            if (n>=4) {
+                CHECK(v.battery_percent==property_pct && v.power_state==OCTANS_PWR_UNKNOWN);
+                CHECK(v.kind==(epz ? OCTANS_DEV_HEADSET : OCTANS_DEV_KEYBOARD));
+                CHECK(!wcscmp(v.name,devices[0].product));
+            }
+        }
+        property_pct=-1;
+        CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+        property_pct=80;
+        devices[0].product[0]=L'X';
+        CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+        CHECK(property_reads==7 && !opens && !vendor_writes);
+        octans_engine_destroy(eng);
+    }
+    devices[0]=saved;
+    replay=0;
 }
 
 static void test_vendor_identity(void) {
@@ -2648,6 +2720,30 @@ static void test_bykc_cache(const wchar_t *ini) {
     replay=bykc_drop=0;
 }
 
+static void test_viper_dock(void) {
+    const octans_hid_info_t h={.vid=0x1532,.pid=0x007B,.version=0x0200,.interface_num=0,
+        .usage_page=1,.usage=2,.input_len=9,.feature_len=91,.is_system_exclusive=1,.path=L"viper"};
+    const proto_entry_t *p=NULL;
+    for (size_t i=0; i<g_protocols_count; ++i)
+        if (octans_proto_matches_iface(g_protocols+i,&h)) { p=g_protocols+i; break; }
+    CHECK(p);
+    if (!p) return;
+    /* #278: new, failed and timeout can be retried once after a valid
+     * level. Unsupported, unplugged and charging fault are conclusive. */
+    for (viper_case=1; viper_case<=8; ++viper_case) {
+        octans_proto_reading_t r={0};
+        opens = closes = vendor_writes = 0;
+        int ok=__real_octans_proto_query_iface_ex(p,&h,&h,1,0,0,&r);
+        CHECK(opens==1 && closes==1);
+        CHECK(vendor_writes==2+(viper_case<=3 || viper_case==7));
+        if (viper_case==8) { CHECK(!ok && !r.valid); continue; }
+        CHECK(ok && r.valid && r.battery_percent==97);
+        CHECK(r.power_state==(viper_case<=3 ? OCTANS_PWR_CHARGING :
+                              viper_case==5 ? OCTANS_PWR_DISCHARGING : OCTANS_PWR_UNKNOWN));
+    }
+    viper_case=0;
+}
+
 static void test_m600_startup(const wchar_t *ini) {
     present = replay = 1;
     octans_config_t cfg = {.ui_notify=receive};
@@ -2673,6 +2769,49 @@ static void test_m600_startup(const wchar_t *ini) {
         octans_engine_destroy(eng);
     }
     vendor_silent = replay = 0;
+}
+
+/* A good first reading from an unrelated device sends logon down the
+ * incremental discovery path, even if the M600 vendor interface is late. */
+static void test_m600_late_interface(const wchar_t *ini) {
+    octans_config_t cfg = {.ui_notify=receive};
+    for (int mode=0; mode<8; ++mode) {
+        CHECK(WritePrivateProfileStringW(L"DeviceProtection", L"RoutesV2", NULL, ini));
+        devices[0] = (octans_hid_info_t){.vid=0x17EF,.pid=0x60E6,.version=mode==3?0x73:0x72,
+            .interface_num=0,.usage_page=1,.usage=2,.input_len=8,.is_system_exclusive=1,
+            .is_bluetooth=mode==4,.path=L"pointer",.group_key="m600"};
+        devices[1] = (octans_hid_info_t){.vid=0x04F3,.pid=0x026E,.usage_page=10,.input_len=32,
+            .interface_num=1,.path=L"mouse",.group_key="mouse",.product=L"EWEADN X23 Pro"};
+        devices[2] = (octans_hid_info_t){.vid=0x17EF,.pid=0x60E6,.version=0x72,
+            .interface_num=2,.usage_page=1,.input_len=65,.output_len=mode==1?0:65,
+            .path=L"vendor",.group_key="m600",.product=L"Lenovo Legion M600 Wireless Gaming Mouse"};
+        present = mode==1 ? 3 : 2;
+        first = 81;
+        replay = used = opens = closes = vendor_silent = vendor_writes = 0;
+        octans_engine_t *eng = octans_engine_create(&cfg);
+        CHECK(!octans_engine_poll_background(eng, 1));
+        CHECK(octans_engine_get_devices(eng,NULL,0)==1 && strchr(events,'A') && !vendor_writes);
+        int before = enumerations;
+        used = 0;
+        replay = 1;
+        devices[2].output_len = 65;
+        for (int i=0; i<3; ++i) {
+            vendor_silent = mode==7 || (mode==6 && !i);
+            if (mode!=5 && (mode!=2 || i==2)) present = 3;
+            CHECK(!octans_engine_discover(eng, 1));
+        }
+        CHECK(enumerations-before == (mode==5 || mode==2 ? 3 : mode==3 || mode==4 ? 0 : 1));
+        CHECK(vendor_writes == (mode>=6 ? 2 : mode<=2) && opens==closes && opens==vendor_writes);
+        octans_device_view_t v[2] = {0};
+        int found=mode<=2 || mode==6;
+        CHECK(octans_engine_get_devices(eng,v,2)==(found ? 2u : 1u));
+        CHECK(v[0].battery_percent + (found ? v[1].battery_percent : 0) == 81 + (found ? 73 : 0));
+        int after = enumerations;
+        CHECK(!octans_engine_poll_background(eng, 0) && enumerations==after);
+        octans_engine_destroy(eng);
+    }
+    replay = vendor_silent = 0;
+    present = 1;
 }
 
 static void test_rk_r75_pro_rejected_battery(void) {
@@ -2723,6 +2862,8 @@ static void test_hyperx_dual_interface(void) {
             CHECK(!octans_engine_poll(eng,1));
             CHECK(opens==1 && closes==1 && vendor_writes==(hx_case<=HX_NO_CHARGE?2:1));
             if (hx_case==HX_NOISE) CHECK(packets==32);
+            if (hx_case==HX_ZERO_REPLY) CHECK(packets==1);
+            if (hx_case==HX_FLIGHT) CHECK(packets==3);
             octans_device_view_t v={0};
             int valid=hx_case<=HX_PUSH || hx_case==HX_FLIGHT;
             CHECK(octans_engine_get_devices(eng,&v,1)==(size_t)valid);
@@ -3614,6 +3755,7 @@ int main(void) {
     test_qingyu_idle(L"T88-2.4G");
     test_puck_activity();
     test_windows_battery();
+    test_windows_only_receivers();
     test_rule_template();
     test_falcon3_extreme();
     test_falcon3_plus();
@@ -3624,7 +3766,9 @@ int main(void) {
     test_vendor_routes();
     test_bykc_cache(ini);
     test_hyperx_transport();
+    test_viper_dock();
     test_m600_startup(ini);
+    test_m600_late_interface(ini);
     test_rk_r75_pro_rejected_battery();
     test_hyperx_dual_interface();
     test_zg4_replies();

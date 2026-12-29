@@ -642,6 +642,8 @@ enum { RAINY_OTHER, RAINY_HOLD, RAINY_QUERY };
 int octans_proto_rainy75_guard(const octans_hid_info_t *info,
                                const octans_hid_info_t *all, size_t count);
 int octans_ths319pro(const octans_hid_info_t *info);
+int octans_gm55_receiver(const octans_hid_info_t *info);
+int octans_ganss_b5_receiver(const octans_hid_info_t *info);
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
 int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
                                                const octans_hid_info_t *ifaces,

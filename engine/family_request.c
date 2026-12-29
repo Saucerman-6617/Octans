@@ -7464,6 +7464,28 @@ int octans_ths319pro(const octans_hid_info_t *info) {
            !_wcsicmp(info->manufacturer,L"THI Headphone") && !_wcsicmp(info->product,L"THS-319PRO");
 }
 
+int octans_gm55_receiver(const octans_hid_info_t *h) {
+    return h->vid == 0x1024 && h->pid == 0x8087 && h->version == 0x0100 &&
+           !h->is_bluetooth && !h->is_system_exclusive && !h->open_error &&
+           h->interface_num == 3 && h->usage_page == 0x008C && h->usage == 1 &&
+           h->input_len == 64 && h->output_len == 64 && !h->feature_len &&
+           !wcscmp(h->product, L"EPZ GM55");
+}
+
+/* #302: the anonymous B5 dongle cannot carry GANSS 1.1.0.7's 65-byte
+ * Feature reports. Never identify a particular model from this shared PID. */
+int octans_ganss_b5_receiver(const octans_hid_info_t *h) {
+    return h->vid == 0x05AC && h->pid == 0x024F && h->version == 0x0200 &&
+           !h->is_bluetooth && !h->is_system_exclusive && !h->open_error &&
+           h->interface_num == 2 && h->usage_page == 0xFFB5 && h->usage == 1 &&
+           h->input_len == 8 && h->output_len == 8 && !h->feature_len &&
+           !h->manufacturer[0] && !wcscmp(h->product, L"USB Dongle");
+}
+
+static int windows_battery_only(const octans_hid_info_t *info) {
+    return octans_ths319pro(info) || octans_ganss_b5_receiver(info) || octans_gm55_receiver(info);
+}
+
 static int mchose_g98v2_control(const octans_hid_info_t *info);
 
 /* M HUB v3.21.37 lists the 2001 keyboard receiver. The G87 capture
@@ -7503,7 +7525,7 @@ int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
         info->usage == 1 && info->interface_num == 2 && info->input_len == 64 &&
         info->output_len == 64 && !_wcsicmp(info->manufacturer,L"RDMCTMZT") &&
         !_wcsicmp(info->product,L"Wireless 2.4G Dongle")) return 1;
-    if (octans_ths319pro(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info) ||
+    if (windows_battery_only(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info) ||
         octans_proto_is_mchose_g98v2_receiver(info)) return 1;
     if (neos75_id(info) || (info->vid == 0x0C45 && info->pid == 0xFEF9 &&
         !_wcsicmp(info->product,L"F75 Master Dongle"))) return 1;
@@ -9046,6 +9068,9 @@ static int razer90_charging(octans_hid_dev_t *dev, size_t flen, uint8_t tx, int 
         }
         if (viper) {
             if (st == 2 && resp[6] == 2 && resp[9] == 0) return octans_razer_viper_charge(val);
+            /* Synapse 4 product 122 retries NEW, FAILED and TIMEOUT.
+             * Only a later live level can authorize our single resend. */
+            if (st == 0 || st == 3 || st == 4) return RAZER_CHARGE_STALE;
             if (st != 1) return -1;
         } else if (st == 0x02u || (!sequenced && st == 0x01u)) {
             return first && val > 1u ? -1 : val != 0;
@@ -9138,7 +9163,11 @@ static int run_razer90_live(int variant, int wired, const octans_hid_info_t *inf
                     if (st == 0x04u) got_no_resp = 1;
                     continue;
                 }
-                out->battery_percent = (int8_t)octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u));
+                /* #278: the 007B receiver returns battery ID 0 and the raw
+                 * level. Synapse floors that level, e.g. 249 is 97%. */
+                if (viper && (resp[6] != 2 || resp[9] != 0)) continue;
+                out->battery_percent = viper ? (int8_t)((unsigned)val * 100u / 255u)
+                    : (int8_t)octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u));
                 out->power_state = OCTANS_PWR_DISCHARGING;
                 out->valid = 1;
                 used_tx = tx_id;
@@ -11205,6 +11234,10 @@ static int query_hyperx_audio_331(octans_hid_dev_t *dev, octans_proto_variant_t 
         if (n <= 0) break;
         if ((size_t)n != len) continue;
         if (cloud && resp[0] == 0x66) {
+            /* An empty direct reply completes the request. Don't spend
+             * the remaining timeout waiting for a second reply, or erase
+             * a valid 0D notification already received during this poll. */
+            if (!have_level && resp[1] == 0x89 && !(resp[2] | resp[3] | resp[4])) return 0;
             if ((resp[1] == 0x0B && !resp[2]) ||
                 (resp[1] == 0x0D && !(resp[2] | resp[3]))) {
                 out->valid = 0;
@@ -13906,7 +13939,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (rk_r75_pro_no_battery(info) || is_flydigi_cooler(info) || iqunix_group(info, ifaces, iface_count) ||
         octans_f99_route(info, ifaces, iface_count) ||
         g87_event_sibling(info, ifaces, iface_count)) return 0;
-    if (octans_ths319pro(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info)) return 0;
+    if (windows_battery_only(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info)) return 0;
     /* Barracuda samples are scheduled by the engine between complete scans. */
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if ((neos75_id(info) || e->variant == VAR_INDEP_AULA_NEOS75 ||

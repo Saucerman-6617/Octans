@@ -1491,6 +1491,32 @@ static uint64_t matched_view(const octans_engine_t *eng, size_t index) {
 
 enum { POLL_NORMAL, POLL_HOTPLUG, POLL_RECHECK };
 
+static int m600_radio_0072(const octans_hid_info_t *h) {
+    return !h->is_bluetooth && h->vid == 0x17EF && h->pid == 0x60E6 && h->version == 0x0072;
+}
+
+static int m600_battery_iface(const octans_hid_info_t *h) {
+    return m600_radio_0072(h) && h->interface_num == 2 && h->usage_page == 1 && !h->usage &&
+           h->input_len == 65 && h->output_len == 65 && !h->feature_len &&
+           !h->is_system_exclusive && !h->open_error;
+}
+
+/* #303: Windows can finish enumerating the pointer before MI_02 appears.
+ * Revisit the inventory only at the existing logon checks, never on a timer
+ * of our own. A ready receiver on another port cannot complete this one. */
+static int m600_waiting_for_iface(const octans_engine_t *eng) {
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *h = eng->ifaces+i;
+        if (!m600_radio_0072(h) || !h->group_key[0]) continue;
+        size_t j = 0;
+        for (; j < eng->iface_count; ++j)
+            if (m600_battery_iface(eng->ifaces+j) &&
+                !strcmp(h->group_key, eng->ifaces[j].group_key)) break;
+        if (j == eng->iface_count) return 1;
+    }
+    return 0;
+}
+
 /* The BT enumerator deduplicates identical names. Scope the last sample to
  * this engine and this address, clearing it on disconnect. Reopening RFCOMM
  * on each UI event can block another client or disrupt subsequent reads. */
@@ -1592,7 +1618,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     const int full = force_rescan || is_initial_poll;
     const int enumerate = full || hp_changed || eng->incomplete || reason == POLL_HOTPLUG ||
                           (eng->metadata_pending && (reason == POLL_RECHECK ||
-                                                     GetTickCount64() >= eng->metadata_retry_ms));
+                                                     GetTickCount64() >= eng->metadata_retry_ms)) ||
+                          (reason == POLL_RECHECK && m600_waiting_for_iface(eng));
     const int retry_missing = reason == POLL_RECHECK && eng->startup_miss_count;
     if (!enumerate && reason == POLL_RECHECK && !retry_missing) {
         if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
@@ -2263,10 +2290,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (group_hit[i] || info->vid == 0u) continue;
-        /* #242, #253 and #257. These exact receivers have no battery Feature on
+        /* #242, #253, #257, #302 and #304. These receivers have no battery Feature on
          * the vendor collection. Only accept a Windows-reported percentage. */
         int system_pct = !info->feature_len && !info->is_bluetooth && !info->is_system_exclusive &&
-            !info->open_error && (octans_ths319pro(info) ||
+            !info->open_error && (octans_ths319pro(info) || octans_ganss_b5_receiver(info) ||
+            octans_gm55_receiver(info) ||
             (info->vid == 0x1EA7 && info->pid == 0x0907 && info->version == 0x0300 &&
              info->interface_num == 1 && info->usage_page == 0xFF00 && info->usage == 0x50 &&
              info->input_len == 65 && info->output_len == 65 && !_wcsicmp(info->manufacturer,L"SEMITE")) ||
@@ -2312,8 +2340,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             }
             snprintf(r.stable_id, sizeof(r.stable_id), "std:%04x:%s", info->vid, info->group_key);
             if (system_pct) {
-                r.kind = info->vid == 0x1EA7 ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_HEADSET;
+                r.kind = info->vid == 0x1EA7 || info->vid == 0x05AC ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_HEADSET;
                 if (info->vid == 0x4C4A) wcscpy(r.brand, L"TAIDU");
+                if (info->vid == 0x1024) wcscpy(r.brand, L"EPZ");
                 r.drop_when_missing = 1;
                 r.power_state = OCTANS_PWR_UNKNOWN;
                 strcpy(r.source_tag, "windows_battery");
@@ -2554,15 +2583,13 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 }
                 if (k == eng->iface_count) {
                     octans_history_learn(&eng->history, eng->ifaces, eng->iface_count, i, NULL, 0);
-                    /* One bounded startup retry for a known silent group. Never
-                     * bypass safety backoff or retry explicit sleep/offline. */
-                    /* #303: the 0072 M600 can already be enumerated before it
-                     * answers. Allow the same single recheck on a fresh profile. */
-                    const int m600 = h->vid == 0x17EF && h->pid == 0x60E6 && h->version == 0x0072 &&
-                                     h->interface_num == 2 && h->usage_page == 1 && !h->usage &&
-                                     h->input_len == 65 && h->output_len == 65 && !h->feature_len &&
-                                     !h->is_bluetooth && !h->is_system_exclusive && !h->open_error;
-                    if (previewing && (eng->preferred[i] || m600)) {
+                    /* #303: MI_02 may first appear at a logon recheck and still
+                     * be silent. Only its arrival, never an unchanged retry,
+                     * can arm the next existing check. Don't retry a sleep or
+                     * offline reading, or bypass the normal query guards. */
+                    int first_m600 = (previewing || (reason == POLL_RECHECK &&
+                                      added[i] == RECEIVER_ADDED)) && m600_battery_iface(h);
+                    if ((previewing && eng->preferred[i]) || first_m600) {
                         size_t r = 0;
                         while (r < rcount && strcmp(readings[r].poll_group, h->group_key)) ++r;
                         if (r == rcount && eng->startup_miss_count < ARRAYSIZE(eng->startup_miss))

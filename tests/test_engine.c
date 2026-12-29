@@ -10119,6 +10119,38 @@ static int first_matching_variant_two_pass(const octans_hid_info_t *info) {
     return entry ? (int)entry->variant : -1;
 }
 
+static void test_diagnostic_receivers(void) {
+    /* #302: all seven collections of the non-Pro GS3104T-LI. None
+     * of these can carry the desktop driver's 65-byte Feature report. */
+    const uint16_t caps[][6] = {
+        {2,0xFFB5,1,8,8,0}, {2,1,2,7,0,1}, {1,12,1,2,0,0}, {0,1,6,9,2,1},
+        {1,1,6,16,0,1}, {1,12,1,3,0,0}, {1,1,0x80,2,0,0}
+    };
+    for (size_t j=0; j<ARRAYSIZE(caps); ++j) {
+        octans_hid_info_t h={.vid=0x05AC,.pid=0x024F,.version=0x0200,.product=L"USB Dongle",
+            .interface_num=caps[j][0],.usage_page=caps[j][1],.usage=caps[j][2],
+            .input_len=caps[j][3],.output_len=caps[j][4],.is_system_exclusive=caps[j][5]};
+        ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&h));
+        ASSERT_EQ_INT(j==0, octans_capture_stream_input(&h,1));
+        octans_user_rule_t rule={.vid=h.vid,.pid=h.pid,.usage_page=h.usage_page,.usage=h.usage,
+            .template_variant=VAR_KB_VIA_RAW};
+        ASSERT_TRUE(!octans_broad_rule_allowed(&rule,&h,1,0));
+    }
+    octans_hid_info_t h={.vid=0x1024,.pid=0x8087,.version=0x0100,.interface_num=3,
+        .usage_page=0x008C,.usage=1,.input_len=64,.output_len=64,.product=L"EPZ GM55"};
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&h));
+    ASSERT_TRUE(!octans_capture_data_page(0x008C) && !octans_capture_stream_input(&h,0));
+    ASSERT_TRUE(octans_capture_stream_input(&h,1));
+    h.input_len=63;
+    ASSERT_TRUE(!octans_capture_stream_input(&h,1));
+    h.input_len=64;
+    h.is_bluetooth=1;
+    ASSERT_TRUE(!octans_capture_stream_input(&h,1));
+    h.is_bluetooth=0;
+    wcscpy(h.product,L"Scanner");
+    ASSERT_TRUE(!octans_capture_stream_input(&h,1));
+}
+
 static void test_ilovbee_b75pro(void) {
     octans_hid_info_t info = {.vid=0x3151u, .pid=0x504Eu, .interface_num=2,
         .usage_page=0xFFFFu, .usage=2u, .feature_len=65u};
@@ -14587,7 +14619,7 @@ static void test_razer_viper_ultimate_dock(void) {
     ASSERT_TRUE(!octans_proto_razer_status_is_level(st));
     ASSERT_TRUE(octans_proto_parse_razer90_tx(level, 91, 0x80, 0x0C, &st, &val));
     ASSERT_TRUE(octans_proto_razer_status_is_level(st));
-    ASSERT_EQ_INT(76, octans_round_div((uint32_t)val * 100u, 255u));
+    ASSERT_EQ_INT(0xC1, val); /* Live percentage conversion is covered by test_viper_dock. */
     ASSERT_TRUE(!octans_proto_parse_razer90_tx(level, 91, 0x84, 0x0B, &st, &val));
     const int states[] = {0,1,-1,-1,1,1,-1,-1};
     for (uint8_t i=0; i<8; ++i) ASSERT_EQ_INT(states[i], octans_razer_viper_charge(i));
@@ -16831,6 +16863,9 @@ static void test_hyperx_wireless_receivers(void) {
         ASSERT_EQ_INT(75,r.battery_percent);
         ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN,r.power_state);
         ASSERT_TRUE(!octans_proto_parse_hyperx(c,61,VAR_HX_CLOUD3_0FCC,&r));
+        c[4]=0;
+        ASSERT_TRUE(octans_proto_parse_hyperx(c,62,VAR_HX_CLOUD3_0FCC,&r) && r.valid);
+        ASSERT_EQ_INT(0,r.battery_percent);
         c[4]=101; ASSERT_TRUE(!octans_proto_parse_hyperx(c,62,VAR_HX_CLOUD3_0FCC,&r));
         c[2]=c[3]=c[4]=0; ASSERT_TRUE(!octans_proto_parse_hyperx(c,62,VAR_HX_CLOUD3_0FCC,&r));
     }
@@ -16907,6 +16942,7 @@ int main(void) {
     test_capture_targets();
     test_reconnect();
     test_capture_replay();
+    test_diagnostic_receivers();
     test_agent_prompt();
     test_feedback_diagnostics_primitives();
     test_feedback_fmt_and_send();

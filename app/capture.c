@@ -190,6 +190,7 @@ static DWORD WINAPI listen_proc(void *arg) {
     BYTE *buf = HeapAlloc(GetProcessHeap(), 0, d->input_len);
     DWORD error = buf ? 0 : ERROR_OUTOFMEMORY;
     HANDLE waits[] = {c->stop, d->h_event};
+    const int focused_only = !octans_capture_stream_input(&ch->info, 0);
     while (buf && !read_flag(&ch->closing) && !stopping(c) && WaitForSingleObject(c->stop, 0) != WAIT_OBJECT_0) {
         OVERLAPPED io = {0};
         io.hEvent = d->h_event;
@@ -207,7 +208,9 @@ static DWORD WINAPI listen_proc(void *arg) {
             }
         }
         if (!n) { error = ERROR_NO_DATA; break; }
-        if (ch->safe_input[buf[0]] || read_flag(&ch->focused)) record(ch, 0, buf, n);
+        int focused = read_flag(&ch->focused);
+        if (focused_only ? (focused && n == 64 && buf[0] == 2) : (ch->safe_input[buf[0]] || focused))
+            record(ch, 0, buf, n);
         else ++ch->excluded;
     }
     if (buf) HeapFree(GetProcessHeap(), 0, buf);
@@ -225,6 +228,15 @@ static int telemetry_input(const octans_hid_info_t *i) {
     return !i->is_system_exclusive && (i->usage_page >= 0xff00 || i->usage_page == 10 ||
            i->usage_page == 6 || i->usage_page == 0xa0ff || i->usage_page == 0x84 ||
            i->usage_page == 0x85 || (i->usage_page == 1 && (i->usage == 4 || i->usage == 5)));
+}
+
+/* #304: the GM55 receiver uses the barcode scanner page. Listen only
+ * during a targeted diagnostic, without enabling GetInputReport, broad
+ * capture of scanners, or any vendor command on this collection. */
+int octans_capture_stream_input(const octans_hid_info_t *i, int focused) {
+    if (!i || !i->input_len) return 0;
+    if (telemetry_input(i)) return 1;
+    return focused && octans_gm55_receiver(i);
 }
 
 /* Broad capture has no confirmed owner. A vendor collection may also declare
@@ -263,6 +275,12 @@ static int input_filter(channel_t *ch) {
     int ok = (!nv || (vc && HidP_GetValueCaps(HidP_Input,vc,&nv,pp)==HIDP_STATUS_SUCCESS)) &&
              (!nb || (bc && HidP_GetButtonCaps(HidP_Input,bc,&nb,pp)==HIDP_STATUS_SUCCESS));
     int watch = ok && allowed_ids(ch->safe_input,vc,nv,bc,nb);
+    if (!telemetry_input(&ch->info)) {
+        watch = ok && nv == 1 && !nb && vc[0].ReportID == 2 && vc[0].UsagePage == 0x008C &&
+                (vc[0].IsRange ? vc[0].Range.UsageMin == 2 && vc[0].Range.UsageMax == 2
+                               : vc[0].NotRange.Usage == 2) &&
+                vc[0].BitSize == 8 && vc[0].ReportCount == 63 && ch->dev.input_len == 64;
+    }
     // Preserve unknown input IDs on exclusively vendor-data collections.
     if (ok && octans_capture_data_page(ch->info.usage_page)) {
         int data_only = 1;
@@ -306,7 +324,8 @@ static void attach(capture_t *c, const octans_hid_info_t *i, octans_hid_topology
         write_line(c,"[arrival] hid=%u generation=%u",j,c->generation);
         ReleaseSRWLockExclusive(&c->lock);
     }
-    if (ch->open && !returning && (!promoted || !telemetry_input(i)) && !read_flag(&ch->ended)) return;
+    int watch = octans_capture_stream_input(i, focus >= 0);
+    if (ch->open && !returning && (!promoted || !watch) && !read_flag(&ch->ended)) return;
     if (ch->reader && !read_flag(&ch->ended)) {
         if (!returning) return;
         // The previous handle may still have an outstanding read when the path returns.
@@ -322,11 +341,10 @@ static void attach(capture_t *c, const octans_hid_info_t *i, octans_hid_topology
     ch->container = topo->container_hash;
     ReleaseSRWLockExclusive(&c->lock);
     ch->ended = ch->closing = 0;
-    int watch = telemetry_input(i) && i->input_len;
     ch->open = !octans_hid_open(i->path, 0, watch, &ch->dev);
-    int filtered = watch && !input_filter(ch) && focus < 0;
+    int filtered = watch && !input_filter(ch) && (focus < 0 || !telemetry_input(i));
     if (filtered) watch = 0;
-    if (reopen && ch->open && !watch) return;
+    if (reopen && ch->open && !watch && !filtered) return;
     char product[256], manufacturer[256];
     octans_wide_to_utf8(i->product, product, sizeof(product));
     octans_wide_to_utf8(i->manufacturer, manufacturer, sizeof(manufacturer));
