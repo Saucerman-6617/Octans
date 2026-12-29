@@ -96,6 +96,9 @@ struct MenuState {
     bool done = false;
     bool dismissed_by_outside = false;
     bool dragging_slider = false;
+    bool cancelled_drag = false;
+    SliderPointer slider_pointer;
+    int slider_wheel = 0;
     bool mouse_tracked = false;
     int hover_zone = HIT_NONE;
     int pending_post_action = 0; /* 2=quit, 3=full_scan, 4=delete, 5=about */
@@ -1069,7 +1072,8 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     rt->FillEllipse(MakeEllipse(tx, ty + 9.5f, is_def ? 1.8f : 1.2f, is_def ? 1.8f : 1.2f), b.Get());
                 }
 
-                float thumb_r = (m.dragging_slider || m.hover_zone == HIT_SLIDER) ? 7.6f : 6.8f;
+                const bool hover = m.hover_zone == HIT_SLIDER && m.slider_pointer.Hover(thumb_x, ty, 6.8f);
+                float thumb_r = (m.dragging_slider || hover) ? 7.6f : 6.8f;
                 b->SetColor(MakeColor(0, 0, 0, dk ? 0.35f : 0.16f));
                 rt->FillEllipse(MakeEllipse(thumb_x, ty + 0.8f, thumb_r + 0.8f, thumb_r + 0.8f), b.Get());
                 b->SetColor(HexColor(0xFFFFFF, 1.0f));
@@ -1267,10 +1271,10 @@ static void SelectDeviceTheme(MenuState &m, int index) {
     if (!m.device_id[0]) return;
     auto prefs = DisplayFor(m.device_id);
     prefs.theme_mode = static_cast<ThemeMode>(index);
-    m.theme.target = static_cast<float>(index);
+    ApplyDisplay(m.device_id, prefs, DISP_THEME);
+    m.theme.target = static_cast<float>(DisplayFor(m.device_id).theme_mode);
     m.theme.press = 1.f;
     StartMenuAnim(m);
-    ApplyDisplay(m.device_id, prefs, DISP_THEME);
 }
 
 static int HitTestMenu(const MenuState &m, float dx, float dy) {
@@ -1454,7 +1458,8 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     return 0;
                 }
                 int hz = HitTestMenu(*m, dx, dy);
-                if (hz != m->hover_zone) {
+                const bool thumb_changed = hz == HIT_SLIDER && m->slider_pointer.Move(dx, dy);
+                if (hz != m->hover_zone || thumb_changed) {
                     m->hover_zone = hz;
                     LPWSTR cur_id = (m->is_editing_name && PtInR(m->rc_rename_box, dx, dy))
                         ? IDC_IBEAM
@@ -1501,6 +1506,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case WM_LBUTTONDOWN:
             if (m) {
+                m->cancelled_drag = false;
                 m->theme_focus = false;
                 if (GetForegroundWindow() != hwnd) {
                     SetForegroundWindow(hwnd);
@@ -1523,25 +1529,30 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     CommitInlineRename(*m);
                 }
                 if (hz == HIT_SLIDER) {
-                    m->dragging_slider = true;
                     SetCapture(hwnd);
+                    if (GetCapture() != hwnd) return 0;
+                    m->dragging_slider = true;
                     UpdateSliderFromX(*m, dx);
+                    RepaintMenu(*m);
                 }
             }
             return 0;
 
         case WM_LBUTTONUP:
             if (m) {
+                if (m->cancelled_drag) return 0;
+                const float dx = static_cast<short>(LOWORD(lp)) * 96.f / m->dpi;
+                const float dy = static_cast<short>(HIWORD(lp)) * 96.f / m->dpi;
+                const int hz = HitTestMenu(*m, dx, dy);
                 if (m->dragging_slider) {
+                    UpdateSliderFromX(*m, dx);
                     m->dragging_slider = false;
-                    ReleaseCapture();
+                    m->slider_pointer.Move(dx, dy);
+                    m->hover_zone = hz;
+                    if (GetCapture() == hwnd) ReleaseCapture();
                     RepaintMenu(*m);
                     return 0;
                 }
-                float scale = static_cast<float>(m->dpi) / 96.0f;
-                float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
-                float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
-                int hz = HitTestMenu(*m, dx, dy);
                 bool closing_settings = m->closing_settings;
                 m->closing_settings = false;
                 bool skip_ren = m->skip_next_rename_click;
@@ -1598,7 +1609,9 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         } else {
                             ActionToggleTrayStyle(static_cast<TrayStyle>(si));
                         }
-                        m->seg_target = static_cast<float>(si);
+                        const auto &st = GetState();
+                        m->seg_target = static_cast<float>(m->style_size_per_device ?
+                            GetEffectiveDeviceStyle(st, m->device_id) : st.tray_style);
                         StartMenuAnim(*m);
                         break;
                     }
@@ -1657,9 +1670,17 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
 
         case WM_MOUSEWHEEL:
-            if (m && m->has_style_size) {
-                short delta = GET_WHEEL_DELTA_WPARAM(wp);
-                float step = (delta > 0) ? 0.05f : -0.05f;
+            if (m && m->has_style_size && !m->dragging_slider && !m->child_modal_open) {
+                POINT pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                ScreenToClient(hwnd, &pt);
+                const float x = pt.x * 96.f / m->dpi, y = pt.y * 96.f / m->dpi;
+                if (HitTestMenu(*m, x, y) != HIT_SLIDER) return 0;
+                m->slider_pointer.Move(x, y);
+                m->slider_wheel += GET_WHEEL_DELTA_WPARAM(wp);
+                const int ticks = m->slider_wheel / WHEEL_DELTA;
+                m->slider_wheel %= WHEEL_DELTA;
+                if (!ticks) return 0;
+                const float step = ticks * 0.05f;
                 const UiState &st = GetState();
                 if (m->style_size_per_device) {
                     const char *did = m->device_id;
@@ -1675,6 +1696,8 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_CAPTURECHANGED:
             if (m && m->dragging_slider) {
                 m->dragging_slider = false;
+                m->cancelled_drag = true;
+                m->hover_zone = HIT_NONE;
                 RepaintMenu(*m);
             }
             return 0;
@@ -1734,6 +1757,10 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
 
         case WM_CANCELMODE:
+            if (m && m->dragging_slider && GetCapture() == hwnd) {
+                ReleaseCapture();
+                return 0;
+            }
             if (m && m->ready_for_dismiss && !m->dragging_slider &&
                 !m->child_modal_open && (GetTickCount64() - m->submodal_closed_ms) >= 250ULL) {
                 DismissMenu(*m, true);

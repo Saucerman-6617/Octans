@@ -265,7 +265,7 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         }
     };
     load_option(L"DevicePoll", DISP_POLL, 15, 300, &DisplayPrefs::poll_interval_seconds);
-    load_option(L"DeviceMargin", DISP_MARGIN, 0, kMaxCapsuleMargin, &DisplayPrefs::capsule_margin);
+    load_option(L"DeviceMargin", DISP_MARGIN, kMinCapsuleMargin, kMaxCapsuleMargin, &DisplayPrefs::capsule_margin);
 }
 
 static void LoadUiConfig() {
@@ -316,8 +316,8 @@ static void LoadUiConfig() {
     g_state.auto_count = 0;
     g_state.hide_sleeping_capsules = GetPrivateProfileIntW(L"UI", L"HideSleepingCapsules", 0, ini) != 0;
     g_state.capsule_numbers = GetPrivateProfileIntW(L"UI", L"CapsuleNumbers", 1, ini) != 0;
-    const UINT margin = GetPrivateProfileIntW(L"UI", L"CapsuleMargin", kDefaultCapsuleMargin, ini);
-    g_state.capsule_margin = margin <= kMaxCapsuleMargin ? static_cast<int>(margin) : kDefaultCapsuleMargin;
+    const int margin = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleMargin", kDefaultCapsuleMargin, ini));
+    g_state.capsule_margin = margin >= kMinCapsuleMargin && margin <= kMaxCapsuleMargin ? margin : kDefaultCapsuleMargin;
     const int gap = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleGap", kDefaultCapsuleGap, ini));
     g_state.capsule_gap = gap >= kMinCapsuleGap && gap <= kMaxCapsuleGap ? gap : kDefaultCapsuleGap;
     g_state.capsule_bold = GetPrivateProfileIntW(L"UI", L"CapsuleBold", 0, ini) != 0;
@@ -1160,7 +1160,8 @@ void ActionSetDeviceKind(const char *device_id, octans_device_kind_t kind) {
         if (found >= 0) {
             g_state.kind_overrides[found].kind = kind;
         } else {
-            size_t slot = (g_state.kind_override_count < MAX_DEVICES) ? g_state.kind_override_count++ : 0;
+            if (g_state.kind_override_count >= MAX_DEVICES) return;
+            const size_t slot = g_state.kind_override_count++;
             strncpy(g_state.kind_overrides[slot].id, device_id, 63);
             g_state.kind_overrides[slot].id[63] = '\0';
             g_state.kind_overrides[slot].kind = kind;
@@ -1323,9 +1324,8 @@ void ActionSetDeviceAlert(const char *device_id, bool enabled, int threshold) {
             g_state.alert_configs[g_state.alert_config_count].id[0] = '\0';
         }
     } else {
-        size_t slot = (found >= 0)
-            ? static_cast<size_t>(found)
-            : ((g_state.alert_config_count < MAX_DEVICES) ? g_state.alert_config_count++ : 0);
+        if (found < 0 && g_state.alert_config_count >= MAX_DEVICES) return;
+        const size_t slot = found >= 0 ? static_cast<size_t>(found) : g_state.alert_config_count++;
         strncpy(g_state.alert_configs[slot].id, device_id, 63);
         g_state.alert_configs[slot].id[63] = '\0';
         g_state.alert_configs[slot].enabled = enabled ? 1u : 0u;

@@ -72,7 +72,12 @@ void ShowPendingSettingsPage() {
 }
 
 static constexpr float GlobalSettingsWidth = 252.f;
-static constexpr float DeviceSettingsWidth = 300.f;
+static constexpr float DeviceSettingsWidth = 284.f;
+
+// Keep space for the model name beside longer translated headings.
+static constexpr float DeviceTitleEnd(UiLanguage language) {
+    return language == UI_LANG_RU ? 186.f : language == UI_LANG_EN ? 146.f : 126.f;
+}
 
 struct SettingsState {
     char id[64] = {};
@@ -106,6 +111,7 @@ struct SettingsState {
     bool mouse_tracked = false;
     int focused_hit = SET_HIT_NONE;
     int hover_zone = SET_HIT_NONE;
+    SliderPointer slider_pointer;
     float row_hover[RowCount] = {};
 
     bool anim_active = false;
@@ -127,6 +133,8 @@ struct SettingsState {
     float mode_pos = 0, expanded = 0, numbers_pos = 0, bold_pos = 0;
     bool keyboard_focus = false;
     int wheel_delta = 0;
+    int wheel_hit = SET_HIT_NONE;
+    bool cancelled_drag = false;
     int drag_position = -1;
     int drag_hit = SET_HIT_NONE;
     int drag_value = kNoSliderValue;
@@ -193,9 +201,18 @@ static bool OffersAutoTaskbar(const SettingsState &s) {
                         !IsDevicePinned(st, s.id));
 }
 
+// A per-device pin may still use the taskbar while the global default is tray only.
+static bool HasTaskbarPinOverride() {
+    const auto &st = GetState();
+    for (const auto &entry : st.displays)
+        if ((entry.mask & DISP_MODE) && entry.prefs.display_mode != DISPLAY_MODE_TRAY_ONLY &&
+            IsDevicePinned(st, entry.id)) return true;
+    return false;
+}
+
 static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const bool device = s.id[0] != 0;
-    const float device_width = DeviceSettingsWidth + (GetState().language == UI_LANG_RU ? 34 : 0);
+    const float device_width = std::max(DeviceSettingsWidth, DeviceTitleEnd(GetState().language) + 148.f);
     const float w = (device ? device_width : GlobalSettingsWidth) * s.width_scale;
     s.logical_w = w;
 
@@ -213,12 +230,12 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float card_l = pad_x;
     const float card_r = w - pad_x;
 
-    float y = s.id[0] ? header_h : (compact ? 56.0f : 66.0f);
+    float y = header_h;
     float theme_h = compact ? 54.0f : 62.0f;
     const float tr_l = card_l + 8, tr_r = card_r - 8;
-    const float group_h = device ? (compact ? 24 : 28) : 0;
-    const float small = compact ? 32 : (device ? 36 : 38);
-    const float first_h = device ? group_h + small : theme_h;
+    const float group_h = compact ? 24 : 28;
+    const float small = compact ? 32 : 36;
+    const float first_h = group_h + (device ? small : theme_h);
     const float first_end = y + first_h;
     if (s.id[0]) {
         s.rc_alert = MakeRect(card_l + 4, y + group_h + 3, card_r - 4, first_end - 3);
@@ -228,12 +245,12 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
         s.rc_minus = MakeRect(s.rc_step.left, cy - 11, s.rc_step.left + 21, cy + 11);
         s.rc_plus = MakeRect(right - 21, cy - 11, right, cy + 11);
     } else {
-        s.rc_theme_row = MakeRect(card_l + 4, y + (compact ? 2 : 4), card_r - 4, first_end - 2);
+        s.rc_theme_row = MakeRect(card_l + 4, y + group_h + (compact ? 2 : 4), card_r - 4, first_end - 2);
         s.theme.Layout(MakeRect(tr_l, s.rc_theme_row.top + (compact ? 20 : 24),
                                 tr_r, s.rc_theme_row.bottom - (compact ? 2 : 3)));
     }
-    const float option_h = compact ? 26 : device ? 30 : 32;
-    const float dropdown = device ? small : (compact ? 44 : 50);
+    const float option_h = compact ? 26 : 30;
+    const float dropdown = small;
     const float card_gap = compact ? 8 : 10;
     auto card_row = [&](float top, float h) { return MakeRect(card_l + 4, top + 3, card_r - 4, top + h - 3); };
 
@@ -251,22 +268,24 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
         const float row_h = compact ? 44 : 52;
         s.rc_autostart = MakeRect(card_l + 4, gen_y + 2, card_r - 4, gen_y + row_h - 2);
         s.rc_auto_update = MakeRect(card_l + 4, gen_y + row_h + 2, card_r - 4, gen_y + 2 * row_h - 2);
-        general_end = gen_y + 2 * row_h;
+        s.rc_poll_interval = card_row(gen_y + 2 * row_h, dropdown);
+        general_end = gen_y + 2 * row_h + dropdown;
     }
     s.rc_gen_card = MakeRect(card_l, y, card_r, general_end + 2);
-    const float mode_y = s.rc_gen_card.bottom + (device ? card_gap : compact ? 8 : 12);
-    const float mode_h = theme_h + (device ? 4 : 0);
+    const float mode_y = s.rc_gen_card.bottom + card_gap;
+    const float mode_h = theme_h + 4;
     s.rc_display_mode = card_row(mode_y, mode_h);
     s.rc_mode_track = MakeRect(tr_l, mode_y + mode_h - (compact ? 32 : 36), tr_r, s.rc_display_mode.bottom - 2);
     const float track_end = mode_y + mode_h + 2;
     s.rc_nebula = card_row(device ? track_end : first_end, dropdown);
     const float mode_end = track_end + (device ? dropdown * s.nebula_pos : 0);
     const float after_auto = mode_end + (offer_auto ? small * s.expanded : 0);
-    const float inset = device ? card_l + 4 : 19;
+    const float inset = card_l + 4;
     s.rc_auto_bar = offer_auto && s.expanded > .98f ? MakeRect(inset, mode_end + 2, w - inset, after_auto - 2)
                                                     : D2D1_RECT_F{};
-    const float top = after_auto + (device ? 0 : small);
-    s.rc_sleep = device ? D2D1_RECT_F{} : MakeRect(19, after_auto + 2, w - 19, top - 2);
+    const float sleep = device ? 0.f : (s.expanded < 1 && HasTaskbarPinOverride() ? 1.f : s.expanded);
+    const float top = after_auto + small * sleep;
+    s.rc_sleep = sleep > .98f ? MakeRect(inset, after_auto + 2, w - inset, top - 2) : D2D1_RECT_F{};
     const float radius_h = option_h * s.background_pos;
     const float digits_h = (small + option_h) * s.numbers_pos;
     auto detail = [&](float y0, float h) { return MakeRect(inset, y0 + 3, w - inset, y0 + h - 3); };
@@ -274,10 +293,10 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_anchor = detail(top + dropdown, dropdown);
     // Presets and custom travel use the same row. Switching never moves the pointer target.
     const float sy = top + dropdown * 2;
-    const float rail = device ? 20 : 22;
+    const float rail = 20;
     s.rc_slider = MakeRect(rail, sy, w - rail, sy + option_h);
-    const float placement_end = s.rc_slider.bottom + (device ? 5 : 0);
-    const float appearance_y = placement_end + (device ? card_gap : 0);
+    const float placement_end = s.rc_slider.bottom + 5;
+    const float appearance_y = placement_end + card_gap;
     const float numbers_y = appearance_y + group_h;
     s.rc_numbers = detail(numbers_y, small);
     s.rc_bold = detail(numbers_y + small, small);
@@ -287,19 +306,15 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_background = detail(bg_y, small);
     s.rc_radius = MakeRect(rail, bg_y + small, w - rail, bg_y + small + radius_h);
     s.rc_transparency = MakeRect(rail, s.rc_radius.bottom, w - rail, s.rc_radius.bottom + radius_h);
-    const float end = LerpF(top, s.rc_transparency.bottom + (device ? 4 : 0), s.expanded);
-    const float clip = device ? pad_x : 16;
-    s.rc_details = MakeRect(clip, top, w - clip, end);
+    const float end = LerpF(top, s.rc_transparency.bottom + 4, s.expanded);
+    s.rc_details = MakeRect(card_l, top, card_r, end);
+    s.rc_display_card = MakeRect(card_l, mode_y, card_r, std::min(end, placement_end));
+    s.rc_appearance = MakeRect(card_l, appearance_y, card_r, std::max(appearance_y, end));
     if (device) {
-        s.rc_display_card = MakeRect(card_l, mode_y, card_r, std::min(end, placement_end));
-        s.rc_appearance = MakeRect(card_l, appearance_y, card_r, std::max(appearance_y, end));
         s.logical_h = end + (compact ? 10 : 12);
         return;
     }
-    const float poll_y = end + 6 * s.expanded;
-    s.rc_poll_interval = MakeRect(card_l + 4, poll_y + 4, card_r - 4, poll_y + dropdown - 4);
-    s.rc_display_card = MakeRect(card_l, mode_y, card_r, poll_y + dropdown);
-    y = s.rc_display_card.bottom;
+    y = end;
     for (auto &row : s.rows) {
         y += compact ? 8 : 12;
         row = MakeRect(card_l, y, card_r, y + small + 4);
@@ -335,9 +350,8 @@ static bool EnsureSettingsResources(SettingsState &s) {
             CreateOctansTextFormat(s.dwrite.Get(), wt, sz, al, DWRITE_FONT_STRETCH_NORMAL, true, out);
         };
         mk(s.fmt_title, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
-        if (s.id[0]) mk(s.fmt_group, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.2f, DWRITE_TEXT_ALIGNMENT_LEADING);
-        mk(s.fmt_sec, DWRITE_FONT_WEIGHT_REGULAR, s.id[0] ? 11.6f : 11.f,
-           s.id[0] ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
+        mk(s.fmt_group, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.2f, DWRITE_TEXT_ALIGNMENT_LEADING);
+        mk(s.fmt_sec, DWRITE_FONT_WEIGHT_REGULAR, 11.6f, DWRITE_TEXT_ALIGNMENT_TRAILING);
         mk(s.fmt_item,  DWRITE_FONT_WEIGHT_REGULAR,   12.6f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(s.fmt_sub, DWRITE_FONT_WEIGHT_REGULAR, s.id[0] ? 11.2f : 10.2f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(s.fmt_pill,  DWRITE_FONT_WEIGHT_REGULAR,   11.6f, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -357,7 +371,7 @@ static bool EnsureSettingsResources(SettingsState &s) {
 }
 
 static float SliderLeft(const SettingsState &s) { return s.rc_slider.left + 8.0f; }
-static float SliderRight(const SettingsState &s) { return s.rc_slider.right - 50.0f; }
+static float SliderRight(const SettingsState &s) { return s.rc_slider.right - (s.id[0] ? 50.f : 44.f); }
 
 static unsigned OptionField(int hit) {
     switch (hit) {
@@ -375,19 +389,27 @@ static int &OptionValue(DisplayPrefs &prefs, int hit) {
     return hit == SET_HIT_RADIUS ? prefs.capsule_roundness : prefs.capsule_transparency;
 }
 
-static int OptionMin(int hit) { return hit == SET_HIT_GAP ? kMinCapsuleGap : 0; }
+static int OptionMin(const SettingsState &s, int hit) {
+    if (hit == SET_HIT_MARGIN &&
+        (s.prefs.capsule_anchor == ANCHOR_BEFORE_APPS || s.prefs.capsule_anchor == ANCHOR_AFTER_APPS))
+        return kMinCapsuleMargin;
+    return hit == SET_HIT_GAP ? kMinCapsuleGap : 0;
+}
 static int OptionMax(int hit) {
     if (hit == SET_HIT_MARGIN) return kMaxCapsuleMargin;
     return hit == SET_HIT_GAP ? kMaxCapsuleGap : 100;
 }
 
-static float OptionLeft(const SettingsState &s) {
+static float OptionLeft(const SettingsState &s, int hit = SET_HIT_NONE) {
+    // Leave a distinct pointer position for each step on the narrower global panel.
+    if (hit == SET_HIT_MARGIN && !s.id[0]) return s.rc_slider.left + 65.f;
     const auto lang = GetState().language;
     return s.rc_radius.left + (lang == UI_LANG_EN || lang == UI_LANG_RU ? 90.f : s.id[0] ? 78.f : 65.f);
 }
 static int OptionAt(const SettingsState &s, float x) {
-    const float t = (x - OptionLeft(s)) / (SliderRight(s) - OptionLeft(s));
-    const int lo = OptionMin(s.drag_hit);
+    const float left = OptionLeft(s, s.drag_hit);
+    const float t = (x - left) / (SliderRight(s) - left);
+    const int lo = OptionMin(s, s.drag_hit);
     return lo + static_cast<int>(ClampF(t, 0, 1) * (OptionMax(s.drag_hit) - lo) + 0.5f);
 }
 
@@ -930,6 +952,13 @@ static void ShowLanguageDropdown(SettingsState &s) {
     else RepaintSettings(s);
 }
 
+// A new override or a pin can be refused when the device slots are full.
+// Always show the effective result, including after an unsuccessful edit.
+static void ApplySetting(SettingsState &s, unsigned field) {
+    ApplyDisplay(s.id, s.prefs, field);
+    s.prefs = DisplayFor(s.id);
+}
+
 static void ShowTaskbarMonitorDropdown(SettingsState &s) {
     DropdownItem items[kMaxDropdownItems] = {};
     MonitorCollectCtx ctx = { items, 0, kMaxDropdownItems };
@@ -943,7 +972,7 @@ static void ShowTaskbarMonitorDropdown(SettingsState &s) {
     int chosen = ShowSettingsDropdown(s, s.rc_taskbar_monitor, items, ctx.count, &outside);
     if (chosen >= 0 && chosen < ctx.count && items[chosen].value[0]) {
         wcscpy(s.prefs.taskbar_display, items[chosen].value);
-        ApplyDisplay(s.id, s.prefs, DISP_SCREEN);
+        ApplySetting(s, DISP_SCREEN);
     }
     if (outside && chosen < 0) {
         DismissSettings(s);
@@ -1274,7 +1303,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             b->SetColor(pal.text_primary);
             const wchar_t *hdr_txt = Tr(s.id[0] ? STR_DEVICE_SETTINGS : STR_GLOBAL_SETTINGS);
             const bool device = s.id[0] != 0;
-            const float title_end = device ? (st.language == UI_LANG_RU ? 194.f : 146.f) : s.rc_close.left - 8;
+            const float title_end = device ? DeviceTitleEnd(st.language) : s.rc_close.left - 8;
             rt->DrawText(hdr_txt, static_cast<UINT32>(wcslen(hdr_txt)), s.fmt_title.Get(),
                          MakeRect(34, 4, title_end, s.rc_header.bottom - 2), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             if (device) {
@@ -1302,14 +1331,6 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 rt->DrawLine(MakePt(ccx + d, ccy - d), MakePt(ccx - d, ccy + d), b.Get(), 1.35f, s.round_stroke.Get());
             }
 
-            if (!s.id[0]) {
-                /* Section 1: General Card */
-                b->SetColor(pal.text_secondary);
-                const wchar_t *sec1 = Tr(STR_SETTINGS_GENERAL);
-                rt->DrawText(sec1, static_cast<UINT32>(wcslen(sec1)), s.fmt_sec.Get(),
-                             MakeRect(18.0f, s.rc_header.bottom, s.logical_w - 18.0f, s.rc_gen_card.top - 2.0f), b.Get());
-
-            }
             auto draw_card = [&](const D2D1_RECT_F &rc) {
                 if (tb < 0.99f) {
                     D2D1_RECT_F sh = MakeRect(rc.left, rc.top + 1.0f, rc.right, rc.bottom + 1.0f);
@@ -1329,7 +1350,11 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 const float cy = (top + bottom + 4) * .5f;
                 const float cx = 26.f;
                 b->SetColor(accent);
-                if (id == STR_BATTERY_SETTINGS) {
+                if (id == STR_SETTINGS_GENERAL) {
+                    for (float dx : {-6.f, 1.f}) for (float dy : {-6.f, 1.f})
+                        rt->DrawRoundedRectangle(MakeRoundedRect(MakeRect(cx+dx, cy+dy, cx+dx+5, cy+dy+5),
+                                                 1.3f, 1.3f), b.Get(), 1.2f);
+                } else if (id == STR_BATTERY_SETTINGS) {
                     rt->DrawRoundedRectangle(MakeRoundedRect(MakeRect(cx-6, cy-3.5f, cx+5, cy+3.5f), 1.6f, 1.6f), b.Get(), 1.2f);
                     rt->FillRectangle(MakeRect(cx-4, cy-1.7f, cx+1, cy+1.7f), b.Get());
                     rt->DrawLine(MakePt(cx+7, cy-1), MakePt(cx+7, cy+1), b.Get(), 1.4f, s.round_stroke.Get());
@@ -1346,6 +1371,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                              MakeRect(40, top + 4, s.logical_w - 20, bottom), b.Get());
             };
             if (device) heading(STR_BATTERY_SETTINGS, s.rc_gen_card.top, s.rc_alert.top - 3);
+            else heading(STR_SETTINGS_GENERAL, s.rc_gen_card.top, s.rc_theme_row.top - 2);
 
             /* Theme Switcher Row (Auto / Light / Dark) with silky sliding pill thumb & color crossfade */
             if (!s.id[0]) {
@@ -1359,7 +1385,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 const wchar_t *th_lbl = Tr(STR_THEME_MODE);
                 b->SetColor(pal.text_primary);
                 rt->DrawText(th_lbl, static_cast<UINT32>(wcslen(th_lbl)), s.fmt_item.Get(),
-                             MakeRect(s.rc_theme_row.left + 10.0f, s.rc_theme_row.top + 1.0f, custom_theme ? s.logical_w - 108 : s.theme.track.right, s.theme.track.top - 1.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                             MakeRect(s.rc_theme_row.left + 8.0f, s.rc_theme_row.top + 1.0f, custom_theme ? s.logical_w - 108 : s.theme.track.right, s.theme.track.top - 1.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
                 s.theme.Draw(rt, b.Get(), s.d2d_factory.Get(), s.round_stroke.Get(), s.dwrite.Get(),
                              s.fmt_sub.Get(), tb, s.hover_zone - SET_HIT_THEME_AUTO,
@@ -1378,20 +1404,20 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     b->SetColor(pal.text_primary);
                     rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
                                  MakeRect(r.left + 8, r.top, hit == SET_HIT_ALERT ? s.rc_step.left - 5 : r.right - 48, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    if (s.keyboard_focus && s.focused_hit == hit) {
-                        b->SetColor(accent);
-                        rt->DrawRoundedRectangle(MakeRoundedRect(r, 7, 7), b.Get(), 1);
-                    }
                 } else {
                     float title_t = ((r.bottom - r.top) >= 44.0f) ? (r.top + 6.0f) : (r.top + 3.0f);
                     float desc_t  = ((r.bottom - r.top) >= 44.0f) ? (r.top + 24.0f) : (r.top + 20.0f);
                     b->SetColor(pal.text_primary);
                     rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
-                                 MakeRect(r.left + 10.0f, title_t, r.right - 50.0f, title_t + 19.0f), b.Get());
+                                 MakeRect(r.left + 8.0f, title_t, r.right - 50.0f, title_t + 19.0f), b.Get());
                     b->SetColor(pal.text_muted);
                     rt->DrawText(desc, static_cast<UINT32>(wcslen(desc)), s.fmt_sub.Get(),
-                                 MakeRect(r.left + 10.0f, desc_t, r.right - 50.0f, r.bottom - 2.0f), b.Get());
+                                 MakeRect(r.left + 8.0f, desc_t, r.right - 50.0f, r.bottom - 2.0f), b.Get());
 
+                }
+                if (s.keyboard_focus && s.focused_hit == hit) {
+                    b->SetColor(accent);
+                    rt->DrawRoundedRectangle(MakeRoundedRect(r, 7, 7), b.Get(), 1);
                 }
                 float ap = ClampF(pos, 0.0f, 1.0f);
                 float sw_w = 34.0f, sw_h = 19.0f;
@@ -1449,16 +1475,21 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     rt->DrawRoundedRectangle(MakeRoundedRect(r, 7.5f, 7.5f), b.Get(), 1);
                 }
                 const float mid = (r.top + r.bottom) * .5f;
-                const float split = r.right - (hit == SET_HIT_POLL_INTERVAL ? 92 : 145);
-                const auto label_rect = device ? MakeRect(r.left + 8, r.top, split - 4, r.bottom)
-                                               : MakeRect(r.left + 10, mid - 19, r.right - 28, mid);
-                const auto value_rect = device ? MakeRect(split, r.top, r.right - 29, r.bottom)
-                                               : MakeRect(r.left + 10, mid - 1, r.right - 28, mid + 17);
+                // Keep translated label/value pairs on separate lines only where needed.
+                const bool stacked = !device && (st.language == UI_LANG_JA || st.language == UI_LANG_RU ||
+                    (hit == SET_HIT_POLL_INTERVAL && st.language == UI_LANG_EN));
+                const float split = device ? (hit == SET_HIT_POLL_INTERVAL ? r.right - 92 :
+                                    std::max(r.left + 136, r.right - 145)) :
+                                    r.right - (hit == SET_HIT_NEBULA ? 104 : 110);
+                const auto label_rect = stacked ? MakeRect(r.left + 8, mid - 16, r.right - 28, mid + 1)
+                                                : MakeRect(r.left + 8, r.top, split - 4, r.bottom);
+                const auto value_rect = stacked ? MakeRect(r.left + 8, mid, r.right - 28, mid + 15)
+                                                : MakeRect(split, r.top, r.right - 29, r.bottom);
                 b->SetColor(pal.text_primary);
                 rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
                              label_rect, b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                b->SetColor(device ? device_value : pal.text_muted);
-                rt->DrawText(value, static_cast<UINT32>(wcslen(value)), device ? s.fmt_sec.Get() : s.fmt_sub.Get(),
+                b->SetColor(device_value);
+                rt->DrawText(value, static_cast<UINT32>(wcslen(value)), stacked ? s.fmt_sub.Get() : s.fmt_sec.Get(),
                              value_rect, b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 float arrow_x = r.right - 16.0f;
                 float arrow_y = (r.top + r.bottom) * 0.5f;
@@ -1469,7 +1500,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             };
 
             auto divider = [&](float y) {
-                const float x = device ? 20 : 34;
+                const float x = 20;
                 b->SetColor(div_col);
                 rt->DrawLine(MakePt(x, y), MakePt(s.logical_w - x, y), b.Get(), 1);
             };
@@ -1488,13 +1519,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             }
             const auto &track = s.rc_mode_track;
             const float segment = (track.right - track.left - 4) / 3;
-            if (device) heading(STR_TASKBAR_BATTERY, s.rc_display_card.top, track.top);
-            else {
-                const auto *label = Tr(STR_TASKBAR_BATTERY);
-                b->SetColor(pal.text_primary);
-                rt->DrawText(label, static_cast<UINT32>(wcslen(label)), s.fmt_item.Get(),
-                             MakeRect(22, s.rc_display_mode.top, track.right, track.top), b.Get());
-            }
+            heading(STR_TASKBAR_BATTERY, s.rc_display_card.top, track.top);
             b->SetColor(LerpColorS(MakeColor(0,0,0,0.055f), MakeColor(1,1,1,0.068f), tb));
             rt->FillRoundedRectangle(MakeRoundedRect(track, 8, 8), b.Get());
             auto segment_rect = [&](float i) {
@@ -1517,18 +1542,15 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             if (s.rc_auto_bar.right > 0)
                 draw_switch_row(s.rc_auto_bar, SET_HIT_AUTO_TASKBAR,
                                 Tr(s.id[0] ? STR_AUTO_TASKBAR_DEVICE : STR_AUTO_TASKBAR), nullptr, s.auto_bar_pos);
-            if (!s.id[0])
+            if (s.rc_sleep.right > 0)
                 draw_switch_row(s.rc_sleep, SET_HIT_HIDE_SLEEPING, Tr(STR_HIDE_SLEEPING_CAPSULES), nullptr, s.sleep_pos);
             if (s.expanded > 0) {
-                if (device && s.rc_appearance.bottom > s.rc_appearance.top + 1)
+                if (s.rc_appearance.bottom > s.rc_appearance.top + 1)
                     draw_card(s.rc_appearance);
                 rt->PushAxisAlignedClip(s.rc_details, D2D1_ANTIALIAS_MODE_ALIASED);
-                if (device) {
+                if (s.rc_appearance.bottom > s.rc_appearance.top + 1)
                     heading(STR_TASKBAR_APPEARANCE, s.rc_appearance.top, s.rc_numbers.top - 3);
-                } else {
-                    b->SetColor(LerpColorS(MakeColor(0,0,0,0.032f), MakeColor(1,1,1,0.05f), tb));
-                    rt->FillRoundedRectangle(MakeRoundedRect(s.rc_details, 9, 9), b.Get());
-                }
+                if (s.rc_sleep.right > 0 || s.rc_auto_bar.right > 0) divider(s.rc_details.top);
                 wchar_t monitor_name[64] = {};
                 FormatDisplayName(s.prefs.taskbar_display[0] ? s.prefs.taskbar_display : L"1", monitor_name);
                 draw_dropdown_row(s.rc_taskbar_monitor, SET_HIT_TASKBAR_MONITOR, Tr(STR_TASKBAR_MONITOR), monitor_name);
@@ -1550,32 +1572,32 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     rt->DrawLine(MakePt(left, cy), MakePt(thumb, cy), b.Get(), 4.0f, s.round_stroke.Get());
                     const bool dragging = hit == SET_HIT_CAPSULE_SLIDER ? s.drag_position >= 0 :
                         s.drag_hit == hit;
-                    const float radius = dragging || s.hover_zone == hit ? 7 : 6;
+                    const bool hover = s.hover_zone == hit && s.slider_pointer.Hover(thumb, cy, 6.f);
+                    const float radius = dragging || hover ? 7 : 6;
                     rt->FillEllipse(MakeEllipse(thumb, cy, radius, radius), b.Get());
                     b->SetColor(HexColor(0xFFFFFF, 1.0f));
                     rt->DrawEllipse(MakeEllipse(thumb, cy, radius, radius), b.Get(), 1.25f);
                     b->SetColor(pal.text_primary);
-                    rt->DrawText(text, static_cast<UINT32>(wcslen(text)), device ? s.fmt_sec.Get() : s.fmt_sub.Get(),
-                                 MakeRect(right + 9, r.top, r.right - (device ? 2 : 0), r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    rt->DrawText(text, static_cast<UINT32>(wcslen(text)), s.fmt_sec.Get(),
+                                 MakeRect(right + 8, r.top, r.right - 1, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     rt->PopAxisAlignedClip();
                 };
                 wchar_t text[12] = {};
                 auto option = [&](const D2D1_RECT_F &r, int hit, const wchar_t *caption) {
-                    const int value = s.drag_hit == hit ? s.drag_value : OptionValue(s.prefs, hit);
+                    const int lo = OptionMin(s, hit);
+                    const float left = OptionLeft(s, hit);
+                    const int value = s.drag_hit == hit ? s.drag_value : std::max(lo, OptionValue(s.prefs, hit));
                     b->SetColor(device ? device_value : pal.text_secondary);
                     rt->DrawText(caption, static_cast<UINT32>(wcslen(caption)), s.fmt_sub.Get(),
-                                 MakeRect(r.left + (device ? 0 : 2), r.top, OptionLeft(s) - (device ? 8 : 5), r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                                 MakeRect(r.left + (device ? 0 : 2), r.top, left - (device ? 8 : 5), r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     _snwprintf(text, ARRAYSIZE(text) - 1, (hit == SET_HIT_GAP || hit == SET_HIT_MARGIN) ? L"%d px" : L"%d%%", value);
-                    const int lo = OptionMin(hit);
-                    draw_slider(r, hit, OptionLeft(s), static_cast<float>(value - lo) / (OptionMax(hit) - lo), text);
+                    draw_slider(r, hit, left, static_cast<float>(value - lo) / (OptionMax(hit) - lo), text);
                 };
-                if (!device) divider(s.rc_numbers.top - 3);
                 draw_switch_row(s.rc_numbers, SET_HIT_NUMBERS, Tr(STR_CAPSULE_NUMBERS), nullptr, s.numbers_pos);
                 if (s.numbers_pos > 0) {
                     auto clip = s.rc_details;
                     clip.bottom = s.rc_background.top - 3;
                     rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-                    if (!device) divider(s.rc_bold.top - 3);
                     draw_switch_row(s.rc_bold, SET_HIT_BOLD, Tr(STR_CAPSULE_BOLD), nullptr, s.bold_pos);
                     option(s.rc_gap, SET_HIT_GAP, Tr(STR_CAPSULE_GAP));
                     rt->PopAxisAlignedClip();
@@ -1600,7 +1622,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 }
                 rt->PopAxisAlignedClip();
             }
-            divider(s.rc_poll_interval.top - (device ? 3 : 4));
+            divider(s.rc_poll_interval.top - 3);
             wchar_t poll_interval[40] = {};
             _snwprintf(poll_interval, ARRAYSIZE(poll_interval) - 1,
                        Tr(STR_POLL_INTERVAL_FMT), s.prefs.poll_interval_seconds);
@@ -1807,7 +1829,8 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
         if (PtInS(s.rc_numbers, dx, dy)) return SET_HIT_NUMBERS;
         if (PtInS(s.rc_background, dx, dy)) return SET_HIT_BACKGROUND;
         const bool on_track = dx >= OptionLeft(s) - 8 && dx <= SliderRight(s) + 8;
-        if (s.prefs.capsule_anchor != ANCHOR_CUSTOM && on_track && PtInS(s.rc_slider, dx, dy))
+        if (s.prefs.capsule_anchor != ANCHOR_CUSTOM && dx >= OptionLeft(s, SET_HIT_MARGIN) - 8 &&
+            dx <= SliderRight(s) + 8 && PtInS(s.rc_slider, dx, dy))
             return SET_HIT_MARGIN;
         if (s.prefs.capsule_background && on_track) {
             if (PtInS(s.rc_transparency, dx, dy)) return SET_HIT_TRANSPARENCY;
@@ -1837,12 +1860,15 @@ static int NextSettingsHit(const SettingsState &s, bool reverse) {
     } else {
         order[n++] = SET_HIT_THEME_AUTO + static_cast<int>(s.prefs.theme_mode);
         if (UsesNebula(s.id)) order[n++] = SET_HIT_NEBULA;
+        order[n++] = SET_HIT_AUTOSTART;
+        order[n++] = SET_HIT_AUTO_UPDATE;
+        order[n++] = SET_HIT_POLL_INTERVAL;
     }
     order[n++] = SET_HIT_DISPLAY_MODE;
     if (device && UsesNebula(s.id)) order[n++] = SET_HIT_NEBULA;
     const bool bar = s.prefs.display_mode != DISPLAY_MODE_TRAY_ONLY;
     if (bar && OffersAutoTaskbar(s)) order[n++] = SET_HIT_AUTO_TASKBAR;
-    if (!device) order[n++] = SET_HIT_HIDE_SLEEPING;
+    if (!device && (bar || HasTaskbarPinOverride())) order[n++] = SET_HIT_HIDE_SLEEPING;
     if (bar) {
         order[n++] = SET_HIT_TASKBAR_MONITOR;
         order[n++] = SET_HIT_ANCHOR;
@@ -1859,7 +1885,6 @@ static int NextSettingsHit(const SettingsState &s, bool reverse) {
         }
     }
     if (!device) {
-        order[n++] = SET_HIT_POLL_INTERVAL;
         for (int i = 0; i < RowCount; ++i) order[n++] = SET_HIT_LANGUAGE + i;
     }
     int i = 0;
@@ -1887,13 +1912,28 @@ static void ChangeDeviceAlert(SettingsState &s, int hit) {
 
 static void ApplySettingsThemeSelection(SettingsState &s, ThemeMode mode) {
     s.prefs.theme_mode = mode;
-    ApplyDisplay(s.id, s.prefs, DISP_THEME);
-    s.theme.target = static_cast<float>(mode);
+    ApplySetting(s, DISP_THEME);
+    s.theme.target = static_cast<float>(s.prefs.theme_mode);
     s.theme_blend_target = DeviceDark(s.id) ? 1.f : 0.f;
     s.theme.press = 1.f;
     if (s.hwnd) {
         BOOL dark_val = DeviceDark(s.id);
         DwmSetWindowAttribute(s.hwnd, 20, &dark_val, sizeof(dark_val));
+    }
+    StartSettingsAnim(s);
+}
+
+static void ToggleGlobalOption(SettingsState &s, int hit) {
+    if (s.id[0]) return;
+    const auto &st = GetState();
+    if (hit == SET_HIT_AUTOSTART) {
+        ActionToggleAutostart();
+        s.auto_target = st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) ? 1.f : 0.f;
+    } else if (hit == SET_HIT_AUTO_UPDATE) {
+        ActionToggleAutoCheckUpdates();
+        s.upd_target = st.auto_check_updates ? 1.f : 0.f;
+    } else if (hit == SET_HIT_HIDE_SLEEPING) {
+        ActionToggleSleepingCapsules();
     }
     StartSettingsAnim(s);
 }
@@ -1907,8 +1947,7 @@ static void ToggleAutoTaskbar(SettingsState &s) {
 
 static void ChangeMode(SettingsState &s, BatteryDisplayMode mode) {
     s.prefs.display_mode = mode;
-    ApplyDisplay(s.id, s.prefs, DISP_MODE);
-    s.prefs = DisplayFor(s.id);
+    ApplySetting(s, DISP_MODE);
 }
 
 static void ShowAppearanceDropdown(SettingsState &s, int hit) {
@@ -1932,12 +1971,12 @@ static void ShowAppearanceDropdown(SettingsState &s, int hit) {
         if (ink) {
             PreviewNebulaInk(s.id, s.ink_pos);
             s.prefs.nebula_white = choice != 0;
-            ApplyDisplay(s.id, s.prefs, DISP_INK);
+            ApplySetting(s, DISP_INK);
         }
         else {
             s.wheel_delta = 0;
             s.prefs.capsule_anchor = anchors[choice];
-            ApplyDisplay(s.id, s.prefs, DISP_POSITION);
+            ApplySetting(s, DISP_POSITION);
         }
         StartSettingsAnim(s);
     }
@@ -1947,13 +1986,13 @@ static void ShowAppearanceDropdown(SettingsState &s, int hit) {
 static void ToggleCapsuleOption(SettingsState &s, int hit) {
     if (hit == SET_HIT_BACKGROUND) {
         s.prefs.capsule_background = !s.prefs.capsule_background;
-        ApplyDisplay(s.id, s.prefs, DISP_BACKGROUND);
+        ApplySetting(s, DISP_BACKGROUND);
     } else if (hit == SET_HIT_NUMBERS) {
         s.prefs.capsule_numbers = !s.prefs.capsule_numbers;
-        ApplyDisplay(s.id, s.prefs, DISP_NUMBERS);
+        ApplySetting(s, DISP_NUMBERS);
     } else {
         s.prefs.capsule_bold = !s.prefs.capsule_bold;
-        ApplyDisplay(s.id, s.prefs, DISP_BOLD);
+        ApplySetting(s, DISP_BOLD);
     }
     StartSettingsAnim(s);
 }
@@ -1962,7 +2001,15 @@ static void NudgePosition(SettingsState &s, int step, WPARAM key = 0) {
     const auto t = GetTaskbarTravel(s.prefs.capsule_position, s.id);
     if (!t.last) return;
     s.prefs.capsule_position = TaskbarPositionAt(key == VK_HOME ? 0 : key == VK_END ? t.last : t.index + step, s.id);
-    ApplyDisplay(s.id, s.prefs, DISP_POSITION);
+    ApplySetting(s, DISP_POSITION);
+    RepaintSettings(s);
+}
+
+static void NudgeOption(SettingsState &s, int hit, int steps, WPARAM key = 0) {
+    const int lo = OptionMin(s, hit), hi = OptionMax(hit);
+    int &value = OptionValue(s.prefs, hit);
+    value = key == VK_HOME ? lo : key == VK_END ? hi : std::clamp(std::max(value, lo) + steps, lo, hi);
+    ApplySetting(s, OptionField(hit));
     RepaintSettings(s);
 }
 
@@ -1974,7 +2021,7 @@ static void EndSliderDrag(SettingsState &s, int position = kNoSliderValue) {
         if (GetCapture() == s.hwnd) ReleaseCapture();
         if (position != kNoSliderValue) {
             OptionValue(s.prefs, hit) = position;
-            ApplyDisplay(s.id, s.prefs, OptionField(hit));
+            ApplySetting(s, OptionField(hit));
         }
         PreviewTaskbarOption(kNoSliderValue, s.id, OptionField(hit));
         RepaintSettings(s);
@@ -1985,7 +2032,7 @@ static void EndSliderDrag(SettingsState &s, int position = kNoSliderValue) {
     if (GetCapture() == s.hwnd) ReleaseCapture();
     if (position >= 0) {
         s.prefs.capsule_position = position;
-        ApplyDisplay(s.id, s.prefs, DISP_POSITION);
+        ApplySetting(s, DISP_POSITION);
     }
     PreviewTaskbarPosition(-1, s.id);
     RepaintSettings(s);
@@ -2132,7 +2179,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     return 0;
                 }
                 int hz = HitTestSettings(*s, dx, dy);
-                if (hz != s->hover_zone) {
+                const bool thumb_changed = (OptionField(hz) || hz == SET_HIT_CAPSULE_SLIDER) &&
+                                           s->slider_pointer.Move(dx, dy);
+                if (hz != s->hover_zone || thumb_changed) {
                     int prev = s->hover_zone;
                     s->hover_zone = hz;
                     SetCursor(LoadCursorW(nullptr, (hz != SET_HIT_NONE) ? IDC_HAND : IDC_ARROW));
@@ -2161,26 +2210,24 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 POINT pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
                 ScreenToClient(hwnd, &pt);
                 const float x = pt.x * 96.f / s->dpi, y = pt.y * 96.f / s->dpi;
-                if (s->prefs.display_mode != DISPLAY_MODE_TRAY_ONLY &&
-                    PtInS(s->rc_details, x, y) && PtInS(s->rc_slider, x, y)) {
-                    s->wheel_delta += GET_WHEEL_DELTA_WPARAM(wp);
-                    int steps = s->wheel_delta / WHEEL_DELTA;
-                    s->wheel_delta %= WHEEL_DELTA;
-                    if (!steps) return 0;
-                    if (s->prefs.capsule_anchor == ANCHOR_CUSTOM) NudgePosition(*s, steps);
-                    else {
-                        int &margin = s->prefs.capsule_margin;
-                        margin = std::clamp(margin + steps, 0, kMaxCapsuleMargin);
-                        ApplyDisplay(s->id, s->prefs, DISP_MARGIN);
-                        RepaintSettings(*s);
-                    }
-                }
+                const int hit = HitTestSettings(*s, x, y);
+                if (!OptionField(hit) && hit != SET_HIT_CAPSULE_SLIDER) return 0;
+                if (s->wheel_hit != hit) s->wheel_delta = 0;
+                s->wheel_hit = hit;
+                s->wheel_delta += GET_WHEEL_DELTA_WPARAM(wp);
+                const int steps = s->wheel_delta / WHEEL_DELTA;
+                s->wheel_delta %= WHEEL_DELTA;
+                if (!steps) return 0;
+                s->slider_pointer.Move(x, y);
+                if (hit == SET_HIT_CAPSULE_SLIDER) NudgePosition(*s, steps);
+                else NudgeOption(*s, hit, steps);
             }
             return 0;
 
         case WM_LBUTTONDOWN:
             if (s) {
                 s->keyboard_focus = false;
+                s->cancelled_drag = false;
                 s->focused_hit = SET_HIT_NONE;
                 RepaintSettings(*s);
                 if (s->dropdown_open) {
@@ -2219,8 +2266,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_LBUTTONUP:
             if (s) {
+                if (s->cancelled_drag) return 0;
                 if (s->drag_position >= 0 || s->drag_value != kNoSliderValue) {
-                    float x = static_cast<float>(static_cast<short>(LOWORD(lp))) * 96.0f / s->dpi;
+                    const float x = static_cast<short>(LOWORD(lp)) * 96.f / s->dpi;
+                    const float y = static_cast<short>(HIWORD(lp)) * 96.f / s->dpi;
+                    s->slider_pointer.Move(x, y);
+                    s->hover_zone = HitTestSettings(*s, x, y);
                     EndSliderDrag(*s, s->drag_value != kNoSliderValue ? OptionAt(*s, x) : SliderPosition(*s, x));
                     return 0;
                 }
@@ -2239,21 +2290,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(hz - SET_HIT_THEME_AUTO));
                 } else if (hz >= SET_HIT_ALERT && hz <= SET_HIT_ALERT_PLUS) {
                     ChangeDeviceAlert(*s, hz);
-                } else if (hz == SET_HIT_AUTOSTART) {
-                    ActionToggleAutostart();
-                    const UiState &st = GetState();
-                    bool on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
-                    s->auto_target = on ? 1.0f : 0.0f;
-                    StartSettingsAnim(*s);
                 } else if (hz == SET_HIT_AUTO_TASKBAR) {
                     ToggleAutoTaskbar(*s);
-                } else if (hz == SET_HIT_HIDE_SLEEPING) {
-                    ActionToggleSleepingCapsules();
-                    StartSettingsAnim(*s);
-                } else if (hz == SET_HIT_AUTO_UPDATE) {
-                    ActionToggleAutoCheckUpdates();
-                    s->upd_target = GetState().auto_check_updates ? 1.0f : 0.0f;
-                    StartSettingsAnim(*s);
+                } else if (hz == SET_HIT_AUTOSTART || hz == SET_HIT_AUTO_UPDATE || hz == SET_HIT_HIDE_SLEEPING) {
+                    ToggleGlobalOption(*s, hz);
                 } else if (hz == SET_HIT_DISPLAY_MODE) {
                     const auto &r = s->rc_mode_track;
                     int idx = static_cast<int>(ClampF((dx - r.left - 2) * 3 / (r.right - r.left - 4), 0, 2));
@@ -2279,7 +2319,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_CANCELMODE:
         case WM_CAPTURECHANGED:
-            if (s && (s->drag_position >= 0 || s->drag_value != kNoSliderValue)) EndSliderDrag(*s);
+            if (s && (s->drag_position >= 0 || s->drag_value != kNoSliderValue)) {
+                s->hover_zone = SET_HIT_NONE;
+                s->cancelled_drag = true;
+                EndSliderDrag(*s);
+            }
             break;
 
         case WM_KEYDOWN:
@@ -2308,14 +2352,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             if (s && OptionField(s->focused_hit) &&
                 (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
-                int &value = OptionValue(s->prefs, s->focused_hit);
-                const int lo = OptionMin(s->focused_hit), hi = OptionMax(s->focused_hit);
-                if (wp == VK_HOME) value = lo;
-                else if (wp == VK_END) value = hi;
-                else if (wp == VK_RIGHT && value < hi) ++value;
-                else if (wp == VK_LEFT && value > lo) --value;
-                ApplyDisplay(s->id, s->prefs, OptionField(s->focused_hit));
-                RepaintSettings(*s);
+                NudgeOption(*s, s->focused_hit, wp == VK_RIGHT ? 1 : -1, wp);
                 return 0;
             }
             if (s && s->focused_hit == SET_HIT_CAPSULE_SLIDER && s->rc_slider.bottom > 0 &&
@@ -2338,9 +2375,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ToggleAutoTaskbar(*s);
                     return 0;
                 }
-                if (s->focused_hit == SET_HIT_HIDE_SLEEPING && !s->id[0]) {
-                    ActionToggleSleepingCapsules();
-                    StartSettingsAnim(*s);
+                if (s->focused_hit == SET_HIT_AUTOSTART || s->focused_hit == SET_HIT_AUTO_UPDATE ||
+                    s->focused_hit == SET_HIT_HIDE_SLEEPING) {
+                    ToggleGlobalOption(*s, s->focused_hit);
                     return 0;
                 }
                 if (s->focused_hit == SET_HIT_NUMBERS || s->focused_hit == SET_HIT_BOLD ||

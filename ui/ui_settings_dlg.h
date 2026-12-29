@@ -5,6 +5,30 @@
 
 namespace octans_ui {
 
+// The whole track accepts a press. Hover follows the small circle that was
+// drawn, so moving along the rest of a track does not trigger extra paints.
+struct SliderPointer {
+    float x = -1, y = -1;
+    float cx = 0, cy = 0, radius = 0;
+
+    bool OnThumb() const {
+        const float dx = x - cx, dy = y - cy;
+        return radius > 0 && dx * dx + dy * dy <= radius * radius;
+    }
+    bool Move(float px, float py) {
+        const bool was_over = OnThumb();
+        x = px;
+        y = py;
+        return was_over != OnThumb();
+    }
+    bool Hover(float center_x, float center_y, float normal_radius) {
+        cx = center_x;
+        cy = center_y;
+        radius = normal_radius;
+        return OnThumb();
+    }
+};
+
 // Shared by the device menu and global settings.
 struct ThemeSelector {
     D2D1_RECT_F track = {}, segments[3] = {};

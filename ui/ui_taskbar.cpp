@@ -24,6 +24,9 @@ using AccessibleObjectFromWindowFn = HRESULT (WINAPI *)(HWND, DWORD, REFIID, voi
 struct BatteryCapsule {
     RECT cell = {};
     RECT from = {}, to = {};
+    // The shell owns the entire button, even its empty padding. Only the
+    // artwork may enter that padding, never the hit rectangle.
+    LONG ink_shift = 0, shift_from = 0, shift_to = 0;
     DisplayPrefs prefs;
     int rendered_px = 0;
     bool rendered_dark = false;
@@ -96,6 +99,7 @@ struct TaskbarGaps {
     Span items[257]; // at most one more than the 256 occupied intervals
     size_t count;
     Span apps = {}; // Start through the last app button, excluding widgets and system tray.
+    LONG first_width = 0, last_width = 0;
 };
 
 // Outside the slider's [0, kPositionScale] interval, never stored in the INI.
@@ -209,6 +213,8 @@ static_assert(CheckTravel());
 struct TaskbarWidget {
     HWND window = nullptr;
     HWND tip_window = nullptr;
+    HWND ink_window = nullptr;
+    LONG ink_left = 0;
     HWND tracked_bar = nullptr;
     HWND owner_bar = nullptr;
     bool local_owner = false;
@@ -304,10 +310,35 @@ struct TaskbarWidget {
 // One probe and layered window per selected screen. Construct only active slots.
 static TaskbarWidget *widgets[MAX_DEVICES];
 static unsigned timer_users;
+
+static RECT InkRect(const BatteryCapsule &item) {
+    RECT r = item.cell;
+    if (item.ink_shift) OffsetRect(&r, item.ink_shift, 0);
+    return r;
+}
+
+// Keep the outer limits of the original hit area. Inner boundaries follow
+// the visible icons so a click cannot select the device next to it.
+static RECT InputRect(const TaskbarWidget &w, size_t i) {
+    const auto &item = w.items[i];
+    RECT r = item.cell;
+    if (item.ink_shift) {
+        for (size_t j = 0; j < w.count; ++j) {
+            const auto &other = w.items[j];
+            if (other.ink_shift != item.ink_shift || IsRectEmpty(&other.cell)) continue;
+            if (other.cell.left < item.cell.left) r.left = item.cell.left + item.ink_shift;
+            if (other.cell.left > item.cell.left) r.right = item.cell.right + item.ink_shift;
+        }
+    }
+    return r;
+}
+
 static int HitCapsule(const TaskbarWidget &w, int x, int y) {
     POINT pt = {w.bounds.left + x, w.bounds.top + y};
-    for (size_t i = 0; i < w.count; ++i)
-        if (PtInRect(&w.items[i].cell, pt)) return static_cast<int>(i);
+    for (size_t i = 0; i < w.count; ++i) {
+        const RECT hit = InputRect(w, i);
+        if (PtInRect(&hit, pt)) return static_cast<int>(i);
+    }
     return -1;
 }
 
@@ -454,6 +485,7 @@ struct TaskbarInventory {
     Span occupied[256];
     size_t used = 0;
     Span apps = {};
+    LONG first_width = 0, last_width = 0;
     bool popup = false;
 };
 
@@ -569,9 +601,16 @@ static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
                 if (!_wcsnicmp(id, L"Appid:", 6) || start ||
                     !wcscmp(id, L"SearchButton") || !wcscmp(id, L"TaskViewButton")) {
                     auto &apps = items.apps;
-                    if (apps.end <= apps.first) apps = item_span;
-                    apps.first = std::min(apps.first, item_span.first);
-                    apps.end = std::max(apps.end, item_span.end);
+                    const bool empty = apps.end <= apps.first;
+                    const LONG width = item_span.end - item_span.first;
+                    if (empty || item_span.first < apps.first) {
+                        apps.first = item_span.first;
+                        items.first_width = width;
+                    }
+                    if (empty || item_span.end > apps.end) {
+                        apps.end = item_span.end;
+                        items.last_width = width;
+                    }
                 }
                 release(id);
             }
@@ -609,6 +648,8 @@ static Span FindModernSpaceOnWorker(ComPtr<IUIAutomation> &automation, HWND bar_
     }
     if (!ok || !items.used) return {};
     gaps.apps = items.apps;
+    gaps.first_width = items.first_width;
+    gaps.last_width = items.last_width;
     auto *occupied = items.occupied;
     const size_t used = items.used;
     std::sort(occupied, occupied + used, [](Span a, Span b) { return a.first < b.first; });
@@ -929,7 +970,7 @@ static bool EnsureRenderResources(TaskbarWidget &widget, bool tooltip = false) {
 }
 
 static RECT GetCapsuleScreenRect(TaskbarWidget &widget, int idx) {
-    return idx >= 0 && static_cast<size_t>(idx) < widget.count ? widget.items[idx].cell : RECT{};
+    return idx >= 0 && static_cast<size_t>(idx) < widget.count ? InkRect(widget.items[idx]) : RECT{};
 }
 
 static void HideCapsuleTooltip(TaskbarWidget &widget) {
@@ -943,25 +984,26 @@ static void HideCapsuleTooltip(TaskbarWidget &widget) {
     widget.tip_visible = false;
 }
 
-static bool EnsureTooltipWindow(TaskbarWidget &widget) {
-    if (widget.tip_window) return true;
-    static const wchar_t *kTipClass = L"OctansTaskbarTip";
-    static bool registered = false;
+// STATIC would appear as a Text control under the taskbar in UI Automation.
+// Use plain windows so the next space probe never reserves our own pixels.
+static HWND CreateTaskbarLayer(HWND owner, const wchar_t *name) {
     HINSTANCE instance = GetModuleHandleW(nullptr);
-    if (!registered) {
-        WNDCLASSW wc = {};
+    WNDCLASSW wc = {};
+    if (!GetClassInfoW(instance, name, &wc)) {
         wc.lpfnWndProc = DefWindowProcW;
         wc.hInstance = instance;
-        wc.lpszClassName = kTipClass;
-        registered = RegisterClassW(&wc) != 0;
-        if (!registered) return false;
+        wc.lpszClassName = name;
+        if (!RegisterClassW(&wc)) return nullptr;
     }
-    widget.tip_window = CreateWindowExW(
+    HWND layer = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-        kTipClass, L"", WS_POPUP, 0, 0, 0, 0, GetState().host_hwnd, nullptr, instance, nullptr);
-    if (widget.tip_window) {
-        DisableWindowIme(widget.tip_window);
-    }
+        name, L"", WS_POPUP, 0, 0, 0, 0, owner, nullptr, instance, nullptr);
+    if (layer) DisableWindowIme(layer);
+    return layer;
+}
+
+static bool EnsureTooltipWindow(TaskbarWidget &widget) {
+    if (!widget.tip_window) widget.tip_window = CreateTaskbarLayer(GetState().host_hwnd, L"OctansTaskbarTip");
     return widget.tip_window != nullptr;
 }
 
@@ -1135,9 +1177,19 @@ static int MarginFor(const TaskbarWidget &w, const BatteryCapsule &item, UINT dp
     // The custom travel slider already specifies an absolute location.
     const bool custom = item.prefs.capsule_anchor == ANCHOR_CUSTOM ||
         (w.preview_position >= 0 && PreviewMatches(w, item));
-    return MulDiv(custom ? kDefaultCapsuleMargin :
-                  OptionFor(w, item, DISP_MARGIN, item.prefs.capsule_margin), dpi, 96);
+    const int margin = custom ? kDefaultCapsuleMargin :
+        OptionFor(w, item, DISP_MARGIN, item.prefs.capsule_margin);
+    return margin < 0 ? -MulDiv(-margin, dpi, 96) : MulDiv(margin, dpi, 96);
 }
+
+// Only a measured, compact horizontal button has usable icon padding.
+// Reserve the standard 24 DIP image plus at least one physical pixel.
+static constexpr LONG ButtonInset(LONG button, LONG image, LONG requested) {
+    if (button <= image || button > image * 2) return 0;
+    return std::min(requested, (button - image - 1) / 2);
+}
+static_assert(ButtonInset(56, 30, 13) == 12 && ButtonInset(44, 24, 3) == 3 &&
+              ButtonInset(0, 24, 10) == 0 && ButtonInset(120, 24, 10) == 0);
 
 static int GapFor(const TaskbarWidget &w, const BatteryCapsule &item) {
     return OptionFor(w, item, DISP_GAP, item.prefs.capsule_gap);
@@ -1231,6 +1283,9 @@ static RECT PlacementFrame(TaskbarWidget &w) {
     RECT bounds = {};
     for (size_t i = 0; i < w.count; ++i) {
         auto &item = w.items[i];
+        if (!w.following_start)
+            item.ink_shift = w.cross_gap ? (t < .5f ? item.shift_from : item.shift_to) :
+                item.shift_from + lroundf((item.shift_to - item.shift_from) * eased);
         if (w.cross_gap) item.cell = t < .5f ? item.from : item.to;
         else {
             item.cell = item.from;
@@ -1249,6 +1304,7 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
     const Span bar = AlongTaskbar(w.bar_rect, vertical);
     LONG lengths[MAX_DEVICES] = {};
     RECT cells[MAX_DEVICES] = {};
+    LONG shifts[MAX_DEVICES] = {};
     bool placed[MAX_DEVICES] = {};
     for (size_t i = 0; i < w.count; ++i) {
         const bool digits = !w.items[i].is_logo && w.items[i].prefs.capsule_numbers;
@@ -1278,21 +1334,31 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
                 const LONG inset = extent + (n ? gap : 0);
                 const LONG next = inset + lengths[j];
                 const LONG requested = MarginFor(w, w.items[j], dpi);
-                const LONG outer = leading ? std::max(margin, requested - inset)
-                                           : std::max(requested, margin - (next - extent));
-                if (next + 2 * std::min<LONG>(gap, outer) > space.end - space.first) break;
+                const LONG outer = !n ? requested : leading ? std::max(margin, requested - inset)
+                                                            : std::max(requested, margin - (next - extent));
+                if (next + 2 * std::clamp<LONG>(outer, 0, gap) > space.end - space.first) break;
                 margin = outer;
                 group[n++] = j;
                 extent = next;
                 if (moving) break;
             }
             if (!n) continue;
-            LONG end = PreferredEnd(bar, space, extent, std::min<LONG>(gap, margin), pos, gaps, margin);
+            const LONG clearance = std::max(0L, margin);
+            const LONG end = PreferredEnd(bar, space, extent, std::min<LONG>(gap, clearance), pos, gaps, clearance);
             LONG start = end - extent;
+            LONG shift = 0;
+            if (!vertical && margin < 0) {
+                const LONG image = MulDiv(24, dpi, 96);
+                if (pos == kBeforeApps && end == gaps.apps.first)
+                    shift = ButtonInset(gaps.first_width, image, -margin);
+                if (pos == kAfterApps && start == gaps.apps.end)
+                    shift = -ButtonInset(gaps.last_width, image, -margin);
+            }
             Reserve(gaps, {start,end});
             for (size_t k = 0; k < n; ++k) {
                 size_t j = group[k];
                 placed[j] = true;
+                shifts[j] = shift;
                 const auto &item = w.items[j];
                 LONG cross = vertical ? std::min<LONG>(MulDiv(item.is_logo || !item.prefs.capsule_numbers ? 36 : 54, dpi, 96),
                                                         thickness - MulDiv(6, dpi, 96)) : MulDiv(26, dpi, 96);
@@ -1314,7 +1380,9 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
             auto &item = w.items[i];
             item.from = item.cell;
             item.to = cells[i];
-            if (EqualRect(&item.to, &item.from)) continue;
+            item.shift_from = item.ink_shift;
+            item.shift_to = shifts[i];
+            if (EqualRect(&item.to, &item.from) && item.shift_from == item.shift_to) continue;
             moved = true;
             const Span a = AlongTaskbar(item.from, vertical), b = AlongTaskbar(item.to, vertical);
             if (IsRectEmpty(&item.from) || IsRectEmpty(&item.to) || a.end-a.first != b.end-b.first) safe = false;
@@ -1342,7 +1410,8 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
         RECT translated = w.items[i].cell;
         if (!IsRectEmpty(&translated))
             OffsetRect(&translated, bounds.left - w.bounds.left, bounds.top - w.bounds.top);
-        if (!EqualRect(&cells[i], &translated)) w.dirty = true;
+        if (!EqualRect(&cells[i], &translated) || w.items[i].ink_shift != shifts[i]) w.dirty = true;
+        w.items[i].ink_shift = shifts[i];
         w.items[i].cell = cells[i];
     }
     return bounds;
@@ -1385,9 +1454,69 @@ static constexpr float PulsarSize(float scale) {
 static_assert(PulsarSize(kDefaultTrayScale) == 17 && PulsarSize(0) > 0 &&
               PulsarSize(1.38f) > 23 && PulsarSize(kMaxTrayScale) == 24);
 
-static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int base_px,
+static void CloseInkWindow(TaskbarWidget &w) {
+    if (w.ink_window) DestroyWindow(w.ink_window);
+    w.ink_window = nullptr;
+    w.ink_left = 0;
+}
+
+// Only negative margins need separate pixels and input. A layered, mouse-
+// transparent owned window lets Explorer receive the clicks in its padding.
+// Reuse the existing DIB for the hit mask, including fully transparent styles.
+static bool PresentWidget(TaskbarWidget &w, const RECT &hit, const RECT &bounds,
+                          HDC dc, SIZE size, DWORD *pixels) {
+    POINT at = {bounds.left, bounds.top}, origin = {};
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    if (w.ink_window) {
+        if (!UpdateLayeredWindow(w.ink_window, nullptr, &at, &size, dc, &origin, 0, &blend, ULW_ALPHA)) return false;
+        w.ink_left = bounds.left - hit.left;
+        GdiFlush();
+        std::fill(pixels, pixels + size.cx * size.cy, 0);
+        for (size_t i = 0; i < w.count; ++i) {
+            const RECT cell = InputRect(w, i);
+            if (IsRectEmpty(&cell)) continue;
+            for (LONG y = cell.top; y < cell.bottom; ++y) {
+                auto *row = pixels + (y - bounds.top) * size.cx;
+                std::fill(row + (cell.left - bounds.left), row + (cell.right - bounds.left), 0x01000000);
+            }
+        }
+        at = {hit.left, hit.top};
+        size.cx = hit.right - hit.left;
+        origin.x = -w.ink_left;
+    }
+    if (!UpdateLayeredWindow(w.window, nullptr, &at, &size, dc, &origin, 0, &blend, ULW_ALPHA)) return false;
+    if (w.ink_window && !IsWindowVisible(w.ink_window) && IsWindowVisible(w.window))
+        ShowWindow(w.ink_window, SW_SHOWNOACTIVATE);
+    return true;
+}
+
+static bool MoveWidget(TaskbarWidget &w, const RECT &bounds) {
+    constexpr UINT flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    if (w.ink_window && !SetWindowPos(w.ink_window, nullptr, bounds.left + w.ink_left, bounds.top, 0, 0, flags))
+        return false;
+    return SetWindowPos(w.window, nullptr, bounds.left, bounds.top, 0, 0, flags) != FALSE;
+}
+
+static bool DrawWidget(TaskbarWidget &widget, const RECT &hit, int base_px,
                        size_t visible, UINT dpi, bool vertical) {
     if (!EnsureRenderResources(widget)) return false;
+    RECT bounds = hit;
+    bool shifted = false;
+    for (size_t i = 0; i < visible; ++i) {
+        const auto &item = widget.items[i];
+        if (!item.ink_shift || IsRectEmpty(&item.cell)) continue;
+        shifted = true;
+        const RECT ink = InkRect(item);
+        UnionRect(&bounds, &bounds, &ink);
+    }
+    if (!shifted) CloseInkWindow(widget);
+    else if (!widget.ink_window) {
+        widget.ink_window = CreateTaskbarLayer(widget.window, L"OctansTaskbarInk");
+        if (!widget.ink_window) {
+            for (size_t i = 0; i < visible; ++i) widget.items[i].ink_shift = 0;
+            bounds = hit;
+        }
+    }
     SIZE size = { bounds.right - bounds.left, bounds.bottom - bounds.top };
     if (size.cx < 2 || size.cy < 2) return false;
     BITMAPINFO bitmap = {};
@@ -1445,7 +1574,7 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int base_px,
             const auto fill_hov = HexColor(dark ? 0x3E3E45 : 0xEAECEF, alpha);
             const auto bd_hov = dark ? MakeColor(1, 1, 1, 0.16f * alpha) : MakeColor(0, 0, 0, 0.12f * alpha);
             const auto palette = GetThemePalette(ContentDark(widget, item));
-            float x = (item.cell.left - bounds.left) * to_dip;
+            float x = (item.cell.left + item.ink_shift - bounds.left) * to_dip;
             float y = (item.cell.top - bounds.top) * to_dip;
             float width = (item.cell.right - item.cell.left) * to_dip;
             float height = (item.cell.bottom - item.cell.top) * to_dip;
@@ -1502,7 +1631,7 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int base_px,
                 if (!icon) continue;
                 const int icon_px = sizes[i];
                 const bool digits = !item.is_logo && item.prefs.capsule_numbers;
-                int x = item.cell.left - bounds.left + (digits && !vertical ? icon_left[i]
+                int x = item.cell.left + item.ink_shift - bounds.left + (digits && !vertical ? icon_left[i]
                     : (item.cell.right - item.cell.left - icon_px) / 2);
                 int y = item.cell.top - bounds.top + (digits && vertical ? MulDiv(3, dpi, 96)
                     : (item.cell.bottom - item.cell.top - icon_px) / 2);
@@ -1515,16 +1644,13 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int base_px,
                     const auto &item = widget.items[i];
                     if (EqualRect(&item.from, &item.to) || IsRectEmpty(&item.cell)) continue;
                     for (LONG y = item.cell.top; y < item.cell.bottom; ++y) {
-                        auto *row = static_cast<BYTE *>(pixels) + 4 * ((y - bounds.top) * size.cx + item.cell.left - bounds.left);
+                        auto *row = static_cast<BYTE *>(pixels) + 4 * ((y - bounds.top) * size.cx + item.cell.left + item.ink_shift - bounds.left);
                         for (LONG n = 0; n < (item.cell.right - item.cell.left) * 4; ++n)
                             row[n] = static_cast<BYTE>(row[n] * widget.moving_opacity / 255);
                     }
                 }
             }
-            POINT at = { bounds.left, bounds.top };
-            POINT origin = {};
-            BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-            drawn = UpdateLayeredWindow(widget.window, nullptr, &at, &size, dc, &origin, 0, &blend, ULW_ALPHA) != FALSE;
+            drawn = PresentWidget(widget, hit, bounds, dc, size, static_cast<DWORD *>(pixels));
         }
     }
     brush.Reset();
@@ -1707,6 +1833,8 @@ static bool EnsureAboveTaskbar(TaskbarWidget &widget, HWND bar) {
     const UINT flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
     if (!IsWindowVisible(window))
         SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | SWP_SHOWWINDOW | SWP_NOZORDER);
+    if (widget.ink_window && !IsWindowVisible(widget.ink_window) && IsWindowVisible(window))
+        ShowWindow(widget.ink_window, SW_SHOWNOACTIVATE);
     if (now < widget.retry_order_ms) return IsWindowVisible(window) != FALSE;
     if (!widget.local_owner && widget.owner_bar != bar) widget.retry_order_ms = now + 5000;
 
@@ -1744,6 +1872,7 @@ static void SuspendLayout(TaskbarWidget &widget) {
     KillTimer(widget.window, kTimerTooltip);
     widget.hover_index = widget.pressed_index = widget.rpressed_index = -1;
     HideCapsuleTooltip(widget);
+    CloseInkWindow(widget);
     if (IsWindowVisible(widget.window)) ShowWindow(widget.window, SW_HIDE);
 }
 
@@ -1822,6 +1951,7 @@ static void HideUnavailableWidget(TaskbarWidget &widget, bool prev_available, bo
     widget.span_history = {};
     widget.hover_index = widget.pressed_index = widget.rpressed_index = -1;
     HideCapsuleTooltip(widget);
+    CloseInkWindow(widget);
     if (widget.window) {
         ShowWindow(widget.window, SW_HIDE);
     }
@@ -1953,8 +2083,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
                          widget.motion_start || restoring;
     const bool layout_changed = repaint || !EqualRect(&widget.bounds, &bounds);
     if (layout_changed) {
-        const bool moved = !repaint && SetWindowPos(widget.window, nullptr, bounds.left, bounds.top, 0, 0,
-            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        const bool moved = !repaint && MoveWidget(widget, bounds);
         if (!moved && !DrawWidget(widget, bounds, icon_px, visible, dpi, vertical)) {
             HideUnavailableWidget(widget, prev_available, notify_availability_change);
             return;
@@ -2151,8 +2280,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 if (widget.motion_start) {
                     const bool translate = widget.following_start && !widget.dirty;
                     widget.bounds = PlacementFrame(widget);
-                    if (!translate || !SetWindowPos(window, nullptr, widget.bounds.left, widget.bounds.top, 0, 0,
-                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER))
+                    if (!translate || !MoveWidget(widget, widget.bounds))
                         RedrawWidgetNow(widget);
                 }
                 return 0;
@@ -2171,6 +2299,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
             if (window == widget.window) {
                 EndMotion(widget);
                 StopSettling(widget);
+                widget.ink_window = nullptr; // owned windows are destroyed first
                 widget.window = nullptr;
                 widget.owner_bar = nullptr;
                 widget.tracked_bar = nullptr;
@@ -2413,7 +2542,8 @@ void PreviewTaskbarPosition(int position, const char *id) {
 }
 
 static bool GapsEqual(const TaskbarGaps &a, const TaskbarGaps &b) {
-    if (a.count != b.count || a.apps.first != b.apps.first || a.apps.end != b.apps.end) return false;
+    if (a.count != b.count || a.apps.first != b.apps.first || a.apps.end != b.apps.end ||
+        a.first_width != b.first_width || a.last_width != b.last_width) return false;
     for (size_t i = 0; i < a.count; ++i) {
         if (a.items[i].first != b.items[i].first || a.items[i].end != b.items[i].end) return false;
     }
@@ -2491,6 +2621,7 @@ static void ShutdownWidget(TaskbarWidget &widget) {
         DestroyWindow(widget.tip_window);
         widget.tip_window = nullptr;
     }
+    CloseInkWindow(widget);
     if (widget.window) {
         widget.shutting_down = true;
         DestroyWindow(widget.window);
@@ -2560,7 +2691,7 @@ bool TaskbarGetAnchorPoint(POINT *out_pt, const char *device_id) {
             for (size_t i = 0; i < w->visible; ++i) {
                 const auto &item = w->items[i];
                 if (strcmp(item.device_id, device_id) || IsRectEmpty(&item.cell)) continue;
-                *out_pt = { (item.cell.left + item.cell.right) / 2,
+                *out_pt = { (item.cell.left + item.cell.right) / 2 + item.ink_shift,
                             (item.cell.top + item.cell.bottom) / 2 };
                 return true;
             }

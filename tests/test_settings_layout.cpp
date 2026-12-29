@@ -76,6 +76,54 @@ int main() {
     st.pinned_count = 0;
     st.auto_taskbar = false;
     CHECK_AUTO(!select() && !st.auto_count && !st.pinned_count);
+    // Hover belongs to the round thumb, not the track or the corners of its box.
+    SliderPointer pointer;
+    pointer.Move(35, 20);
+    CHECK_AUTO(!pointer.Hover(80, 20, 6));
+    CHECK_AUTO(!pointer.Move(50, 20) && pointer.Move(80, 20) && pointer.OnThumb());
+    CHECK_AUTO(!pointer.Move(84, 24) && pointer.Move(85, 25) && !pointer.OnThumb());
+    CHECK_AUTO(pointer.Move(80, 20) && !pointer.Hover(90, 20, 6));
+    // Returning from device settings must not silently clear other overrides.
+    SettingsState local{}, global{};
+    strcpy(local.id, "a");
+    local.prefs = DisplayFor(local.id);
+    global.prefs = DisplayFor(nullptr);
+    ChangeMode(local, DISPLAY_MODE_TASKBAR_ONLY);
+    CHECK_AUTO(IsDevicePinned(st, "a") && HasTaskbarPinOverride() && !OffersAutoTaskbar(local));
+    local.prefs.capsule_gap = -4;
+    local.prefs.capsule_margin = -7;
+    local.prefs.capsule_anchor = ANCHOR_BEFORE_APPS;
+    ApplySetting(local, DISP_GAP | DISP_MARGIN | DISP_POSITION);
+    ActionSetPollIntervalSeconds(120, "a");
+    ApplySetting(global, DISP_MARGIN);
+    CHECK_AUTO(DisplayFor("a").capsule_margin == kDefaultCapsuleMargin && DisplayFor("a").capsule_gap == -4 &&
+               DisplayFor("a").poll_interval_seconds == 120 && DisplayFor("a").capsule_anchor == ANCHOR_BEFORE_APPS);
+    ActionSetPollIntervalSeconds(global.prefs.poll_interval_seconds, "");
+    CHECK_AUTO(!HasCustomField(DISP_POLL) && HasCustomField(DISP_POSITION) && HasCustomField(DISP_GAP));
+    ChangeMode(global, DISPLAY_MODE_TRAY_ONLY);
+    CHECK_AUTO(!HasTaskbarPinOverride() && DisplayFor("a").display_mode == DISPLAY_MODE_TRAY_ONLY &&
+               DisplayFor("a").capsule_gap == -4 && IsDevicePinned(st, "a"));
+    // A seventeenth device must not replace the first device's alert or icon.
+    st.kind_override_count = st.alert_config_count = MAX_DEVICES;
+    strcpy(st.kind_overrides[0].id, "first");
+    strcpy(st.alert_configs[0].id, "first");
+    ActionSetDeviceKind("extra", OCTANS_DEV_MOUSE);
+    ActionSetDeviceAlert("extra", true, 20);
+    CHECK_AUTO(!strcmp(st.kind_overrides[0].id, "first") && !strcmp(st.alert_configs[0].id, "first"));
+    ActionSetDeviceKind("first", OCTANS_DEV_KEYBOARD);
+    ActionSetDeviceAlert("first", true, 25);
+    CHECK_AUTO(st.kind_overrides[0].kind == OCTANS_DEV_KEYBOARD && GetDeviceAlertThreshold(st, "first") == 25);
+    st.kind_override_count = st.alert_config_count = 0;
+    // Full override storage must leave both the UI and stored values unchanged.
+    for (auto &entry : st.displays) entry.mask = DISP_MARGIN;
+    SettingsState extra{};
+    strcpy(extra.id, "extra");
+    extra.prefs = DisplayFor(extra.id);
+    NudgeOption(extra, SET_HIT_MARGIN, 1);
+    CHECK_AUTO(extra.prefs.capsule_margin == DisplayFor(extra.id).capsule_margin);
+    for (auto &entry : st.displays) entry = {};
+    st.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
+    st.pinned_count = 0;
 #undef CHECK_AUTO
     for (int device = 0; device < 4; ++device) {
         st.auto_taskbar = device >= 2;
@@ -98,14 +146,21 @@ int main() {
                 LayoutSettings(s, flags & 1 ? 600.f : 1080.f);
                 const auto &r = s.rc_sleep;
                 int hit = HitTestSettings(s, (r.left + r.right) / 2, (r.top + r.bottom) / 2);
-                if (device ? hit == SET_HIT_HIDE_SLEEPING :
-                    (hit != SET_HIT_HIDE_SLEEPING || r.bottom - r.top < 28 ||
-                     r.top < s.rc_display_mode.bottom || r.bottom > s.rc_details.top)) return 1;
-                if (device ? (s.rc_alert.bottom >= s.rc_poll_interval.top ||
-                              s.rc_poll_interval.bottom >= s.rc_display_card.top ||
-                              s.rc_details.bottom >= s.logical_h) :
-                             (s.rc_details.bottom > s.rc_poll_interval.top ||
-                              s.rc_poll_interval.bottom >= s.logical_h)) return 2;
+                const bool sleep = !device && mode;
+                if ((r.right > 0) != sleep || (sleep && (hit != SET_HIT_HIDE_SLEEPING || r.bottom - r.top < 28 ||
+                    r.top < s.rc_display_mode.bottom || r.bottom > s.rc_details.top))) return 1;
+                if (s.rc_poll_interval.bottom > s.rc_gen_card.bottom || s.rc_gen_card.bottom >= s.rc_display_card.top ||
+                    s.rc_details.bottom >= s.logical_h || (device ? s.rc_alert.bottom >= s.rc_poll_interval.top :
+                    s.rc_auto_update.bottom >= s.rc_poll_interval.top || s.rc_details.bottom >= s.rows[0].top)) return 2;
+                if (!device) {
+                    s.focused_hit = SET_HIT_AUTOSTART;
+                    if (NextSettingsHit(s, false) != SET_HIT_AUTO_UPDATE) return 16;
+                    s.focused_hit = SET_HIT_POLL_INTERVAL;
+                    if (NextSettingsHit(s, true) != SET_HIT_AUTO_UPDATE || NextSettingsHit(s, false) != SET_HIT_DISPLAY_MODE)
+                        return 17;
+                    s.focused_hit = SET_HIT_DISPLAY_MODE;
+                    if (!mode && NextSettingsHit(s, false) != SET_HIT_LANGUAGE) return 18;
+                }
                 const auto &a = s.rc_auto_bar;
                 const bool offered = mode && (!device || device == 2);
                 if ((a.right > 0) != offered || (offered &&
@@ -114,9 +169,17 @@ int main() {
                      a.bottom > (device ? s.rc_details.top : r.top)))) return 3;
                 if (s.query_mode >= 0 && (s.rc_poll_interval.bottom > s.rc_query_mode.top ||
                     s.rc_query_mode.bottom >= s.rc_display_card.top)) return 5;
-                if (device && mode && (s.rc_display_card.bottom >= s.rc_appearance.top ||
+                if (mode && (s.rc_display_card.bottom >= s.rc_appearance.top ||
                     s.rc_appearance.top >= s.rc_numbers.top || s.rc_transparency.bottom > s.rc_appearance.bottom)) return 6;
                 if (mode) {
+                    const float x = SliderRight(s);
+                    const auto hit_row = [&](const D2D1_RECT_F &row) {
+                        return HitTestSettings(s, x, (row.top + row.bottom) * .5f);
+                    };
+                    if ((hit_row(s.rc_gap) == SET_HIT_GAP) != s.prefs.capsule_numbers ||
+                        (hit_row(s.rc_radius) == SET_HIT_RADIUS) != s.prefs.capsule_background ||
+                        (hit_row(s.rc_transparency) == SET_HIT_TRANSPARENCY) != s.prefs.capsule_background)
+                        return 19;
                     s.focused_hit = SET_HIT_ANCHOR;
                     const int next = NextSettingsHit(s, false);
                     if (next != (flags & 16 ? SET_HIT_CAPSULE_SLIDER : SET_HIT_MARGIN)) return 7;
@@ -128,7 +191,7 @@ int main() {
                     const float cy = (s.rc_slider.top + s.rc_slider.bottom) * .5f;
                     if ((HitTestSettings(s, OptionLeft(s), cy) == SET_HIT_MARGIN) != (mode != 0)) return 9;
                     s.drag_hit = SET_HIT_MARGIN;
-                    if (OptionAt(s, OptionLeft(s)) || OptionAt(s, SliderRight(s)) != kMaxCapsuleMargin ||
+                    if (OptionAt(s, OptionLeft(s, SET_HIT_MARGIN)) != kMinCapsuleMargin || OptionAt(s, SliderRight(s)) != kMaxCapsuleMargin ||
                         OptionField(s.drag_hit) != DISP_MARGIN) return 10;
                     OptionValue(s.prefs, SET_HIT_MARGIN) = 0;
                     if (s.prefs.capsule_margin || s.prefs.capsule_gap != kDefaultCapsuleGap) return 11;
@@ -157,10 +220,12 @@ int main() {
                     if (HitTestSettings(s, OptionLeft(s), y) == SET_HIT_MARGIN) return 13;
                 } else {
                     s.drag_hit = SET_HIT_MARGIN;
-                    const float left = OptionLeft(s), right = SliderRight(s);
-                    if (right - left < kMaxCapsuleMargin) return 14;
-                    for (int v = 0; v <= kMaxCapsuleMargin; ++v) {
-                        const float x = roundf(left + (right - left) * v / kMaxCapsuleMargin);
+                    const float left = OptionLeft(s, SET_HIT_MARGIN), right = SliderRight(s);
+                    const int low = (anchor == ANCHOR_BEFORE_APPS || anchor == ANCHOR_AFTER_APPS) ?
+                        kMinCapsuleMargin : 0;
+                    if (right - left < kMaxCapsuleMargin - low) return 14;
+                    for (int v = low; v <= kMaxCapsuleMargin; ++v) {
+                        const float x = roundf(left + (right - left) * (v - low) / (kMaxCapsuleMargin - low));
                         if (HitTestSettings(s, x, y) != SET_HIT_MARGIN || OptionAt(s, x) != v) return 15;
                     }
                 }

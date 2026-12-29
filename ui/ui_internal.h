@@ -330,6 +330,7 @@ enum CapsuleAnchor : uint8_t {
 constexpr int kMinCapsuleGap = -6;
 constexpr int kDefaultCapsuleGap = 2;
 constexpr int kMaxCapsuleGap = 12;
+constexpr int kMinCapsuleMargin = -10;
 constexpr int kDefaultCapsuleMargin = 4;
 constexpr int kMaxCapsuleMargin = 64;
 
