@@ -305,6 +305,13 @@ static bool EnsureDirectWriteResources() {
     make_fmt(g_panel.fmt_name,     DWRITE_FONT_WEIGHT_REGULAR,   12.0f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_sublabel, DWRITE_FONT_WEIGHT_REGULAR,   10.2f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_tooltip,  DWRITE_FONT_WEIGHT_REGULAR,   10.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
+    /* A cached factory must never expose partially initialized text formats
+     * to DrawText. Retry the complete set on the next paint. */
+    if (!g_panel.fmt_title || !g_panel.fmt_subtitle || !g_panel.fmt_percent ||
+        !g_panel.fmt_name || !g_panel.fmt_sublabel || !g_panel.fmt_tooltip) {
+        PanelReleaseIdleResources();
+        return false;
+    }
     return true;
 }
 
@@ -378,6 +385,11 @@ static bool EnsureGraphicsResources(UINT px_w, UINT px_h) {
             return false;
         }
         g_panel.old_bmp = SelectObject(g_panel.mem_dc, g_panel.mem_bmp);
+        if (!g_panel.old_bmp || g_panel.old_bmp == HGDI_ERROR) {
+            g_panel.old_bmp = nullptr;
+            ReleaseBackbuffer();
+            return false;
+        }
         g_panel.buf_w = px_w;
         g_panel.buf_h = px_h;
     }
@@ -966,9 +978,9 @@ static void RenderPanel(HDC paint_dc = nullptr) {
     ctx->Clear(MakeColor(0.0f, 0.0f, 0.0f, 0.0f));
 
     ComPtr<ID2D1SolidColorBrush> brush;
-    ctx->CreateSolidColorBrush(pal.text_primary, brush.Put());
-    if (!brush) {
+    if (FAILED(ctx->CreateSolidColorBrush(pal.text_primary, brush.Put())) || !brush) {
         ctx->EndDraw();
+        ReleaseGraphicsResources();
         return;
     }
 
@@ -1651,7 +1663,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
     }
 
     HRESULT hr = ctx->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET) {
+    if (FAILED(hr)) {
         ReleaseGraphicsResources();
         return;
     }
