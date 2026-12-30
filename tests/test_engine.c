@@ -3774,6 +3774,97 @@ static void test_rog_pelta_status(void) {
     ASSERT_EQ_INT(VAR_ROG_AVNERA_HS, first_matching_variant_info(&info));
 }
 
+static void test_rog_aimpoint(void) {
+    const uint16_t ids[] = {0x1A66,0x1A68,0x1A70,0x1A72};
+    for (size_t i=0; i<sizeof(ids)/sizeof(ids[0]); ++i) {
+        octans_hid_info_t h = {.vid=0x0B05,.pid=ids[i],.interface_num=0,
+            .usage_page=0xFF01,.usage=1,.input_len=65,.output_len=65};
+        ASSERT_EQ_INT(VAR_ROG_AIMPOINT, first_matching_variant_info(&h));
+        ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+        h.is_bluetooth=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.is_bluetooth=0;
+        h.open_error=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.open_error=0;
+        h.is_system_exclusive=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.is_system_exclusive=0;
+        h.interface_num=2; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.interface_num=0;
+        h.usage=2; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.usage=1;
+        h.input_len=64; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.input_len=65;
+        h.output_len=64; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.output_len=65;
+        h.feature_len=1; ASSERT_EQ_INT(-1, first_matching_variant_info(&h)); h.feature_len=0;
+        h.usage_page=0xFF00; ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    }
+    octans_proto_reading_t r;
+    uint8_t frame[65]={0,0x12,7,0,0,47,2,20,0xEB,0x0F,1};
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_rog(frame,65,VAR_ROG_AIMPOINT,&r));
+    ASSERT_EQ_INT(47,r.battery_percent);
+    ASSERT_EQ_INT(4075,r.voltage_mv);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING,r.power_state);
+    frame[8]=frame[9]=frame[10]=0;
+    for (int pct=0; pct<256; ++pct) {
+        octans_reading_init(&r);
+        frame[5]=(uint8_t)pct;
+        int valid = pct>=1 && pct<=100;
+        ASSERT_EQ_INT(valid,octans_proto_parse_rog(frame,65,VAR_ROG_AIMPOINT,&r));
+        if (valid) ASSERT_TRUE(r.battery_percent==pct && !r.is_estimated && !r.voltage_mv &&
+                               r.power_state==OCTANS_PWR_DISCHARGING);
+    }
+    frame[5]=98;
+    ASSERT_TRUE(!octans_proto_parse_rog(frame,64,VAR_ROG_AIMPOINT,&r));
+    frame[0]=3;
+    ASSERT_TRUE(!octans_proto_parse_rog(frame,65,VAR_ROG_AIMPOINT,&r));
+    frame[0]=0;
+    frame[2]=1;
+    ASSERT_TRUE(!octans_proto_parse_rog(frame,65,VAR_ROG_AIMPOINT,&r));
+}
+
+static void test_aimpoint_cached_routes(void) {
+    for (int i=0; i<2; ++i) {
+        octans_merge_state_t m;
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2]={0};
+        octans_proto_reading_t *usb=pair, *rx=pair+1;
+        rx->vid=0x0B05;
+        rx->pid=i ? 0x1A72 : 0x1A68;
+        rx->kind=OCTANS_DEV_MOUSE;
+        rx->valid=1;
+        wcscpy(rx->name,i ? L"ROG Gladius III Wireless AimPoint" : L"ROG Keris Wireless AimPoint");
+        *usb=*rx;
+        usb->pid-=2;
+        usb->conn=OCTANS_CONN_WIRED;
+        usb->battery_percent=47;
+        usb->power_state=OCTANS_PWR_CHARGING;
+        strcpy(usb->stable_id,"0b05:cable");
+        rx->merge_by_stable_id=1;
+        rx->conn=OCTANS_CONN_DONGLE_24G;
+        rx->battery_percent=22;
+        rx->power_state=OCTANS_PWR_DISCHARGING;
+        strcpy(rx->stable_id,"0b05:radio");
+        octans_device_view_t v[2];
+        octans_merge_apply(&m,pair,2,1000);
+        ASSERT_EQ_INT(1,octans_merge_export(&m,v,2));
+        ASSERT_TRUE(!strcmp(v[0].id,rx->stable_id));
+        rx->cached_reading=1;
+        octans_merge_apply(&m,pair,2,16000);
+        ASSERT_EQ_INT(1,octans_merge_export(&m,v,2));
+        ASSERT_TRUE(v[0].pid==usb->pid && v[0].conn==OCTANS_CONN_WIRED &&
+                    v[0].battery_percent==47 && !v[0].cached_reading);
+        rx->cached_reading=0;
+        usb->cached_reading=1;
+        octans_merge_apply(&m,pair,2,31000);
+        ASSERT_EQ_INT(1,octans_merge_export(&m,v,2));
+        ASSERT_TRUE(v[0].pid==rx->pid && v[0].battery_percent==22 &&
+                    v[0].power_state==OCTANS_PWR_DISCHARGING && v[0].updated_ms==31000);
+        octans_merge_apply(&m,NULL,0,46000);
+        ASSERT_EQ_INT(1,octans_merge_export(&m,v,2));
+        ASSERT_TRUE(v[0].power_state==OCTANS_PWR_SLEEPING && v[0].updated_ms==31000);
+        octans_merge_apply(&m,rx,1,61000);
+        ASSERT_EQ_INT(1,octans_merge_export(&m,v,2));
+        ASSERT_TRUE(!strcmp(v[0].id,rx->stable_id) && v[0].updated_ms==61000 &&
+                    v[0].power_state==OCTANS_PWR_DISCHARGING);
+        octans_merge_apply(&m,NULL,0,61001+OCTANS_ASLEEP_KEEP_MS);
+        ASSERT_EQ_INT(0,octans_merge_export(&m,v,2));
+    }
+}
+
 /* ROG Cetra Open Wireless (0B05:1CAC) on the SpeedNova 2.4G USB-C dongle.
  * Protocol from the official Gear Link device bundle (pid 7340, v1.00.46):
  * FF00:0001, Report ID 0xCC, get 0x12, battery key 0x12 (L/R/case), charging key 0x11. */
@@ -17015,6 +17106,8 @@ int main(void) {
     test_v124_rog_kb_and_kind_infer();
     test_rog_pelta_status();
     test_rog_cetra_open_wireless_status();
+    test_rog_aimpoint();
+    test_aimpoint_cached_routes();
     test_v128_legion_m6x_and_vxe75v2();
     test_tier1_verified_brands();
     test_beitong_kp40a();

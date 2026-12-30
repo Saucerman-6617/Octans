@@ -849,6 +849,18 @@ int octans_proto_parse_rog(const uint8_t *buf, size_t len, octans_proto_variant_
     if (var == VAR_ROG_KB_1201) {
         return octans_proto_parse_rog_kb(buf, len, 0u, out);
     }
+    if (var == VAR_ROG_AIMPOINT) {
+        /* AacMouseHal P709/P711 GetPowerInfo. Windows prepends a zero
+         * report ID. Low percentages are literal even without voltage. */
+        if (len != 65 || buf[0] || buf[1] != 0x12 || buf[2] != 7 ||
+            buf[5] > 100 || (!buf[5] && buf[10] != 1)) return 0;
+        uint16_t mv = (uint16_t)(buf[8] | (buf[9] << 8));
+        out->battery_percent = (int8_t)buf[5];
+        out->voltage_mv = mv >= 2500 && mv <= 5000 ? mv : 0;
+        out->power_state = buf[10] == 1 ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
 
     if ((var == VAR_ROG_OMNI_RX || var == VAR_ROG_OMNI_KB) &&
         buf[0] == 0x02u && buf[1] == 0x12u && buf[2] == 0x01u) {
@@ -7045,8 +7057,12 @@ static int hyperx_audio_331(uint16_t vid, uint16_t pid) {
     return vid == 0x03F0 && (pid == 0x0FCC || pid == 0x01CD || pid == 0x0AC1);
 }
 
+static int rog_aimpoint(uint16_t vid, uint16_t pid) {
+    return vid == 0x0B05 && (pid == 0x1A66 || pid == 0x1A68 || pid == 0x1A70 || pid == 0x1A72);
+}
+
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
-    if (hyperx_audio_331(vid, pid)) return 1;
+    if (hyperx_audio_331(vid, pid) || rog_aimpoint(vid, pid)) return 1;
     /* #216: ZHOU without output 55 has no alternative battery query.
      * #203: G435 0ACB has an audio/firmware interface, not the 0ADF path. */
     if ((vid == 0x372Eu && pid == 0x10BBu) || (vid == 0x046Du && pid == 0x0ACBu)) return 1;
@@ -7699,6 +7715,11 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (rog_aimpoint(info->vid, info->pid) || e->variant == VAR_ROG_AIMPOINT)
+        return e->variant == VAR_ROG_AIMPOINT && rog_aimpoint(vid, pid) && pid == info->pid &&
+               !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+               info->interface_num == 0 && info->usage_page == 0xFF01 && info->usage == 1 &&
+               info->input_len == 65 && info->output_len == 65 && !info->feature_len;
     if (is_flydigi_cooler(info) || iqunix_receiver(info)) return 0;
     if (hyperx_audio_331(info->vid, info->pid)) {
         /* No wildcard traffic on the charging cable or Flight 2's FF13 sibling. */
@@ -8697,6 +8718,7 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
     r->merge_by_stable_id = (e->variant == VAR_INDEP_EWEADN_S9 ||
+                            (e->variant == VAR_ROG_AIMPOINT && !(e->flags & PROTO_F_WIRED)) ||
                             octans_atk_shared_receiver(info, e) ||
                             ((e->variant == VAR_ATK_COMPX_8K || e->variant == VAR_ATK_PHANTOM_8K) &&
                              !(e->flags & PROTO_F_WIRED))) &&
@@ -10689,6 +10711,31 @@ int octans_proto_k98_report(const uint8_t *buf, size_t len, octans_proto_reading
              octans_proto_parse_mchose_by(buf, len, 0, out)));
 }
 
+/* #306. During the existing FF02 exchange a Compx receiver can also
+ * deliver 13 0A notifications. Prefer the requested 4A reply. Keep only
+ * a full, checksummed battery event from this transaction, never a link
+ * notification or an event from before a disconnect. */
+static int compx_fa09_reply(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t b[20], event[20];
+    int pending = 0;
+    for (int i = 0; i < 5; ++i) {
+        int n = octans_hid_read_input(dev, b, sizeof(b), 200);
+        if (n < 0) return 0;
+        if (n != 20 || b[0] != 0x13) continue;
+        if (b[1] == 0x4A && b[19] == octans_crc_sum_range(b, 0, 18) &&
+            octans_proto_parse_mchose_by(b, sizeof(b), 0, out)) return 1;
+        int connected;
+        if (octans_proto_parse_mchose_by_online_event(b, sizeof(b), &connected)) {
+            pending = 0;
+            if (!connected) return 0;
+        } else if (b[4] == 4 && by_event(b, sizeof(b), 5, 4)) {
+            memcpy(event, b, sizeof(event));
+            pending = 1;
+        }
+    }
+    return pending && octans_proto_parse_mchose_by_event(event, sizeof(event), out);
+}
+
 /* FF02 receives unsolicited 13 0A events. M HUB 3.21.37 sends
  * getBattery (13 4A .. 5E) on FF04. Keep both input queues open,
  * but acquire write access only for a single bounded transaction. */
@@ -11550,11 +11597,14 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     }
                 }
             }
-        } else if (dev.output_len >= 64u) {
-            size_t rlen = 64u;
-            octans_proto_build_rog_1207(octans_dec8(e->report_id, 5u), req, &rlen);
-            if (dev.output_len <= sizeof(req)) rlen = dev.output_len;
-            if (hid_write_intr_or_out(&dev, req, rlen) == 0) {
+        } else if (var != VAR_ROG_AIMPOINT ||
+                   (dev.input_len == 65 && dev.output_len == 65 && !dev.feature_len)) {
+            octans_proto_build_rog_1207(octans_dec8(e->report_id, 5u), req, NULL);
+            /* P709/P711 use a single interrupt transfer. Never resend via control. */
+            int sent = var == VAR_ROG_AIMPOINT
+                     ? octans_hid_write_output_intr_only(&dev, req, dev.output_len)
+                     : hid_write_intr_or_out(&dev, req, dev.output_len);
+            if (sent == 0) {
                 for (int a = 0; a < 6; ++a) {
                     int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
                     if (n <= 0) break;
@@ -12164,6 +12214,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                         ? octans_hid_write_output_intr_timed(&dev, by_cmds[ci], 20u, 500u)
                         : hid_write_intr_or_out(&dev, by_cmds[ci], 20u);
                     if (sent == 0) {
+                        if (fa09_control(info) && !_wcsicmp(info->manufacturer, L"Compx") &&
+                            dev.input_len == 20 && dev.output_len == 20) {
+                            ok = compx_fa09_reply(&dev, out);
+                            break;
+                        }
                         for (int a = 0; a < 5; ++a) {
                             int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
                             if (n >= 7 && octans_proto_parse_mchose_by(resp, (size_t)n, 0, out)) {
@@ -13932,7 +13987,8 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
                                 int debug_log, int16_t *iface_cache,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
-    if ((hyperx_audio_331(info->vid, info->pid) || e->variant == VAR_HX_CLOUD3_0FCC ||
+    if ((rog_aimpoint(info->vid, info->pid) || e->variant == VAR_ROG_AIMPOINT ||
+         hyperx_audio_331(info->vid, info->pid) || e->variant == VAR_HX_CLOUD3_0FCC ||
          e->variant == VAR_HX_FLIGHT2 || e->variant == VAR_INDEP_MELGEEK_MADE90 ||
          (info->vid == 0x3854 && info->pid == 0x0303)) &&
         !octans_proto_matches_iface(e, info)) return 0;

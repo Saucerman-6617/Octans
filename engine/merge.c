@@ -389,24 +389,38 @@ static int vxe_unique_pair(int role, const octans_proto_reading_t *readings, siz
     return 1;
 }
 
-/* #244 and Neos75. Keep independent radio samples if a cable cannot
- * be associated with one of two live devices of the same model. */
-static int ambiguous_cable(const octans_proto_reading_t *usb,
-                           const octans_proto_reading_t *batch, size_t count) {
-    if (count < 3 || usb->conn != OCTANS_CONN_WIRED) return 0;
+/* Keep independent radio samples when a cable has more than one possible
+ * owner. For AimPoint, use a unique live receiver's pin key even on a
+ * cold start with USB enumerated first. Keep the USB battery and route. */
+static int ambiguous_cable(const octans_merge_state_t *m, const octans_proto_reading_t *usb,
+                           const octans_proto_reading_t *batch, size_t count,
+                           const octans_proto_reading_t **identity) {
+    if (count < 2 || usb->conn != OCTANS_CONN_WIRED) return 0;
     int neos = usb->vid == 0x1EA7 && usb->pid == 0x4884 && !wcscmp(usb->name,L"AULA Neos75");
-    if (!neos && (usb->vid != 0x373Bu || usb->kind != OCTANS_DEV_MOUSE ||
+    int aimpoint = usb->vid == 0x0B05 && usb->kind == OCTANS_DEV_MOUSE &&
+                   (usb->pid == 0x1A66 || usb->pid == 0x1A70);
+    if (!neos && !aimpoint && (usb->vid != 0x373Bu || usb->kind != OCTANS_DEV_MOUSE ||
                   wcsncmp(usb->name, L"ATK ", 4))) return 0;
     const char *first = NULL;
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &batch[i];
         if (neos ? (r->vid != 0x6D66 || r->pid != 0x8572)
                  : (r->vid != usb->vid || !r->merge_by_stable_id)) continue;
+        if (aimpoint && (r->pid != usb->pid + 2 || r->asleep || r->offline)) continue;
         if (!r->valid || r->cached_reading ||
             r->conn != OCTANS_CONN_DONGLE_24G || !r->stable_id[0] ||
             _wcsicmp(r->name, usb->name)) continue;
         if (first && strcmp(first, r->stable_id)) return 1;
         first = r->stable_id;
+        if (aimpoint) *identity = r;
+    }
+    if (aimpoint && first) {
+        /* A missed poll on another receiver does not establish ownership. */
+        for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+            const octans_device_slot_t *s = &m->slots[i];
+            if (s->in_use && !s->view.source_removed && s->view.vid == usb->vid &&
+                s->view.pid == usb->pid + 2 && strcmp(s->last_stable_id, first)) return 1;
+        }
     }
     return 0;
 }
@@ -640,19 +654,22 @@ static void apply_readings(octans_merge_state_t *m,
         }
         if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
 
-        if (ambiguous_cable(r, readings, count)) continue;
+        const octans_proto_reading_t *identity = NULL;
+        if (ambiguous_cable(m, r, readings, count, &identity)) continue;
 
         char key[64];
         octans_proto_reading_t canonical;
         octans_conn_kind_t vgn_conn = vgn_f1_v2_se_conn(r);
-        /* #173: ATK HUB 3.2.36 lists these two CompX devices separately.
-         * The mouse's wired MI_00 is a keyboard, and the receiver doesn't
-         * include the model in its name. Keep the receiver's old pin key. */
-        if (r->vid == 0x373Bu &&
+        if (identity) {
+            compute_merge_key(identity, key, sizeof(key));
+        } else if (r->vid == 0x373Bu &&
             ((r->pid == 0x10C7u && r->conn == OCTANS_CONN_WIRED &&
               !_wcsicmp(r->name, L"VXE R1 NK")) ||
              (r->pid == 0x10C9u && r->conn == OCTANS_CONN_DONGLE_24G &&
               !_wcsicmp(r->name, L"NK mouse NANO dongle")))) {
+            /* #173: ATK HUB 3.2.36 lists these two CompX devices separately.
+             * The mouse's wired MI_00 is a keyboard, and the receiver doesn't
+             * include the model in its name. Keep the receiver's old pin key. */
             canonical = *r;
             canonical.kind = OCTANS_DEV_MOUSE;
             r = &canonical;
@@ -699,7 +716,7 @@ static void apply_readings(octans_merge_state_t *m,
             compute_merge_key(r, key, sizeof(key));
         }
 
-        int idx = find_matching_slot(m, r, key, readings, count, updated_this_tick);
+        int idx = find_matching_slot(m, identity ? identity : r, key, readings, count, updated_this_tick);
         /* A second idle receiver must not put a live mouse or a wired
          * charging card to sleep, including on a partial refresh. */
         if (idx >= 0 && r->asleep && octans_scyrox_mouse_pid(r->vid, r->pid) &&
@@ -761,6 +778,7 @@ static void apply_readings(octans_merge_state_t *m,
             int m600_radio = r->vid == 0x17EF && (r->pid == 0x60E6 || r->pid == 0x6135 ||
                 r->pid == 0x6140 || r->pid == 0x6138 || r->pid == 0x6141);
             if ((!r->cached_reading && (m600_radio || (r->vid == 0x369B && r->pid == 0x0044))) ||
+                (!r->cached_reading && r->vid == 0x0B05u && (r->pid == 0x1A68u || r->pid == 0x1A72u)) ||
                 (!r->cached_reading && r->vid == 0x391D && r->pid == 0x1A2A) ||
                 octans_vxe_compx_role(r->vid, r->pid) > 0 ||
                 (!r->cached_reading && octans_scyrox_mouse_pid(r->vid, r->pid)) ||

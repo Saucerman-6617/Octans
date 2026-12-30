@@ -117,6 +117,8 @@ static int viper_case, viper_tx, viper_cmd;
 enum { HX_REPLY=1, HX_CHARGING, HX_NO_CHARGE, HX_PUSH, HX_DISCONNECT, HX_SILENT,
        HX_UNPLUG, HX_ZERO_REPLY, HX_NOISE, HX_FLIGHT, HX_FLIGHT_SILENT };
 static int hx_case;
+static int aimpoint_case;
+static int compx_case;
 static const struct falcon_reply { uint8_t request, len, data[64]; } *falcon_rx;
 static int sim25_mode, sim25_writes, sim25_wait, sim25_reply_pct, sim25_reply_wired;
 static uint8_t sim25_last_wr[8][8];
@@ -226,6 +228,13 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
+    if (aimpoint_case) {
+        CHECK(wr && rd && devices[i].interface_num == 0 && devices[i].usage_page == 0xFF01);
+        *dev = (octans_hid_dev_t){.can_read=1,.can_write=1,.input_len=65,
+            .output_len=aimpoint_case==5 ? 64 : 65,.last_error=(DWORD)i};
+        ++opens;
+        return 0;
+    }
     if (devices[i].vid==0x057E) {
         CHECK((!wr && rd) || (wr && !rd && switch_request));
         dev->can_read=rd;
@@ -280,6 +289,11 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (compx_case) {
+        CHECK(len==20 && !memcmp(b,(uint8_t[20]){0x13,0x4A,1,[19]=0x5E},20));
+        ++vendor_writes;
+        return 0;
+    }
     if (devices[0].vid == 0x17EF && devices[0].pid == 0x60E6) {
         CHECK(len == 65 && b[0] == 0 && b[1] == 0x0B && !memcmp(b+2, (uint8_t[63]){0}, 63));
         ++vendor_writes;
@@ -372,6 +386,12 @@ int __wrap_octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *b, 
     return scenario == ROSE_CONTROL_OK ? 0 : -1;
 }
 int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (aimpoint_case) {
+        CHECK(len == 65 && !memcmp(b, (uint8_t[65]){0,0x12,7}, 65));
+        ++vendor_writes;
+        packets = 0;
+        return aimpoint_case == 4 ? -1 : 0;
+    }
     if (dev->input_len==362) {
         const uint8_t req[49]={1,0,0,1,64,64,0,1,64,64,3,48};
         CHECK(switch_request && dev->can_write && !dev->can_read);
@@ -440,6 +460,47 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (compx_case) {
+        CHECK(cap>=20 && ms==200);
+        ++packets;
+        if (compx_case==14 && packets>1 && packets<5) return 0;
+        if (compx_case!=14 && packets>2) return 0;
+        uint8_t f[20]={0x13,10,1,0,4,5,63,16};
+        if (packets==2 || packets==5 || compx_case>=15) {
+            if (compx_case==2 || compx_case>=14) {
+                f[1]=0x4A; f[4]=compx_case==15?3:2; f[5]=61; f[6]=f[7]=0;
+            }
+            else if (compx_case==3) { f[5]=2; f[6]=f[7]=0; }
+            else if (compx_case==4) return -1;
+            else if (compx_case==5) f[6]=62;
+            else return 0;
+        }
+        if (compx_case==6) { f[5]=2; f[6]=1; }
+        if (compx_case==7) f[6]=101;
+        if (compx_case==8) f[7]=0x80;
+        if (compx_case==9) f[4]=3;
+        if (compx_case==10) f[5]=1;
+        for (int i=0;i<19;++i) f[19]+=f[i];
+        if (compx_case==11) ++f[19];
+        if (compx_case==16) f[19]=0;
+        memcpy(b,f,20);
+        return compx_case==12 ? 19 : 20;
+    }
+    if (aimpoint_case) {
+        CHECK(cap >= 65 && ms <= 200);
+        const octans_hid_info_t *h = devices + dev->last_error;
+        int cable = h->pid == 0x1A66 || h->pid == 0x1A70;
+        ++packets;
+        if (aimpoint_case == 3 || (aimpoint_case == 6 && !cable) ||
+            (aimpoint_case == 8 && h->path[0] == L'A')) return 0;
+        memset(b,0,65);
+        if (aimpoint_case == 2) { b[1]=0xFF; b[2]=0xAA; return 65; }
+        b[1]=0x12;
+        b[2]=packets == 1 ? 1 : 7; /* Unrelated status before the actual reply. */
+        b[5]=cable ? 47 : h->path[0]==L'B' ? 28 : 3;
+        b[10]=(uint8_t)cable;
+        return 65;
+    }
     if (devices[0].vid == 0x17EF && devices[0].pid == 0x60E6) {
         CHECK(cap >= 65 && ms == 200 && vendor_writes);
         if (vendor_silent == 1) return 0;
@@ -2845,6 +2906,118 @@ static void test_rk_r75_pro_rejected_battery(void) {
     replay = 0;
 }
 
+static void test_compx_fa09(void) {
+    replay=1;
+    present=1;
+    devices[0]=(octans_hid_info_t){.vid=0x3554,.pid=0xFA09,.interface_num=1,
+        .usage_page=0xFF02,.usage=2,.input_len=20,.output_len=20,.group_key="receiver",
+        .manufacturer=L"Compx",.product=L"2.4G Wireless Receiver",.path=L"vendor"};
+    for (compx_case=1; compx_case<=16; ++compx_case) {
+        wcscpy(devices[0].manufacturer,compx_case==13 ? L"Other" : L"Compx");
+        opens=closes=packets=vendor_writes=0;
+        octans_engine_t *eng=octans_engine_create(NULL);
+        CHECK(!octans_engine_poll(eng,1));
+        octans_device_view_t v={0};
+        int pct=compx_case==1?63:compx_case==5?62:
+                compx_case==2 || compx_case==14 || compx_case==15 ? 61 : 0;
+        CHECK(octans_engine_get_devices(eng,&v,1)==(size_t)(pct!=0));
+        if (pct) {
+            CHECK(v.battery_percent==pct && v.kind==OCTANS_DEV_KEYBOARD);
+            CHECK(v.power_state==(pct==61?OCTANS_PWR_DISCHARGING:OCTANS_PWR_CHARGING));
+        }
+        CHECK(opens==closes && vendor_writes==1 && packets<=5);
+        octans_engine_destroy(eng);
+    }
+    compx_case=replay=0;
+}
+
+static void test_rog_aimpoint(void) {
+    replay=1;
+    for (int model=0; model<2; ++model) {
+        octans_hid_info_t radio={.vid=0x0B05,.pid=model?0x1A72:0x1A68,.version=0x0305,
+            .interface_num=0,.usage_page=0xFF01,.usage=1,.input_len=65,.output_len=65,
+            .path=L"A",.group_key="radio"};
+        octans_hid_info_t cable=radio;
+        cable.pid-=2;
+        wcscpy(cable.path,L"C"); strcpy(cable.group_key,"usb");
+        for (int scenario=1; scenario<=7; ++scenario) {
+            aimpoint_case=scenario;
+            for (int order=0; order<2; ++order) {
+                devices[order]=radio;
+                devices[1-order]=cable;
+                devices[2]=radio;
+                devices[2].interface_num=2; devices[2].usage_page=0xFFC1;
+                devices[2].input_len=21; devices[2].output_len=0;
+                wcscpy(devices[2].path,L"status");
+                if (scenario==7) {
+                    devices[2]=radio;
+                    wcscpy(devices[2].path,L"B"); strcpy(devices[2].group_key,"other");
+                }
+                present=3;
+                opens=closes=packets=vendor_writes=0;
+                octans_engine_t *eng=octans_engine_create(NULL);
+                CHECK(!octans_engine_poll(eng,1));
+                CHECK(opens==(scenario==7?3:2) && opens==closes);
+                CHECK(vendor_writes==(scenario==5?0:opens));
+                octans_device_view_t v[3]={0};
+                size_t n=octans_engine_get_devices(eng,v,3);
+                if (scenario==1 || scenario==6) {
+                    CHECK(n==1 && v[0].kind==OCTANS_DEV_MOUSE && v[0].power_state==OCTANS_PWR_CHARGING);
+                    CHECK(v[0].conn==(scenario==1 ? OCTANS_CONN_DONGLE_24G : OCTANS_CONN_WIRED));
+                    CHECK(v[0].pid==(scenario==1 ? radio.pid : cable.pid));
+                    CHECK(v[0].battery_percent==47);
+                    if (scenario==1) {
+                        CHECK(!strcmp(v[0].id,"0b05:radio"));
+                        /* Multi-poll transitions: reversed bus order, unplug cable, switch to wired, re-plug dongle, unplug cable again. */
+                        devices[0]=order ? radio : cable;
+                        devices[1]=order ? cable : radio;
+                        CHECK(!octans_engine_poll(eng,1));
+                        CHECK(octans_engine_get_devices(eng,v,3)==1 && v[0].conn==OCTANS_CONN_DONGLE_24G &&
+                              v[0].pid==radio.pid && v[0].power_state==OCTANS_PWR_CHARGING && v[0].battery_percent==47);
+                        devices[0]=radio; present=1;
+                        CHECK(!octans_engine_poll(eng,1));
+                        CHECK(octans_engine_get_devices(eng,v,3)==1 && v[0].conn==OCTANS_CONN_DONGLE_24G &&
+                              v[0].pid==radio.pid && v[0].power_state==OCTANS_PWR_DISCHARGING && v[0].battery_percent==3);
+                        devices[0]=cable; present=1;
+                        CHECK(!octans_engine_poll(eng,1));
+                        CHECK(octans_engine_get_devices(eng,v,3)==1 && v[0].conn==OCTANS_CONN_WIRED &&
+                              v[0].pid==cable.pid && v[0].power_state==OCTANS_PWR_CHARGING && v[0].battery_percent==47);
+                        devices[0]=cable; devices[1]=radio; present=2;
+                        CHECK(!octans_engine_poll(eng,1));
+                        CHECK(octans_engine_get_devices(eng,v,3)==1 && v[0].conn==OCTANS_CONN_DONGLE_24G &&
+                              v[0].pid==radio.pid && v[0].power_state==OCTANS_PWR_CHARGING && v[0].battery_percent==47);
+                        devices[0]=radio; present=1;
+                        CHECK(!octans_engine_poll(eng,1));
+                        CHECK(octans_engine_get_devices(eng,v,3)==1 && v[0].conn==OCTANS_CONN_DONGLE_24G &&
+                              v[0].pid==radio.pid && v[0].power_state==OCTANS_PWR_DISCHARGING && v[0].battery_percent==3);
+                    }
+                } else if (scenario==7) {
+                    CHECK(n==2 && v[0].battery_percent+v[1].battery_percent==31);
+                    CHECK(v[0].conn==OCTANS_CONN_DONGLE_24G && v[1].conn==OCTANS_CONN_DONGLE_24G);
+                    /* Only B answers. Do not charge A or override B by bus order. */
+                    aimpoint_case=8;
+                    if (order) { devices[0]=devices[2]; devices[2]=cable; }
+                    CHECK(!octans_engine_poll(eng,1));
+                    CHECK(octans_engine_get_devices(eng,v,3)==2);
+                    int a=!strcmp(v[0].id,"0b05:radio") ? 0 : 1;
+                    CHECK(!strcmp(v[a].id,"0b05:radio") && v[a].battery_percent==3 &&
+                          v[a].power_state==OCTANS_PWR_SLEEPING);
+                    CHECK(!strcmp(v[1-a].id,"0b05:other") && v[1-a].battery_percent==28 &&
+                          v[1-a].power_state==OCTANS_PWR_DISCHARGING);
+                    aimpoint_case=7;
+                    CHECK(!octans_engine_poll(eng,1));
+                    CHECK(octans_engine_get_devices(eng,v,3)==2 &&
+                          v[0].battery_percent+v[1].battery_percent==31);
+                } else {
+                    CHECK(!n && packets==(scenario<=3 ? 1 : 0));
+                }
+                octans_engine_destroy(eng);
+            }
+        }
+    }
+    aimpoint_case=replay=0; present=1;
+}
+
 static void test_hyperx_dual_interface(void) {
     present=2; replay=1;
     for (hx_case=HX_REPLY;hx_case<=HX_FLIGHT_SILENT;++hx_case) {
@@ -3771,6 +3944,8 @@ int main(void) {
     test_m600_late_interface(ini);
     test_rk_r75_pro_rejected_battery();
     test_hyperx_dual_interface();
+    test_rog_aimpoint();
+    test_compx_fa09();
     test_zg4_replies();
     test_rose_output(ini);
     check_delayed_status(0x1411,ini);
