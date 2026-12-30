@@ -1,9 +1,9 @@
 {
-  "version": "2.1.34",
-  "notes": "Octans v2.1.34 新增任务栏外侧间距，改善 Windows 11 居中图标跟随和 Pulsar 缩放。整理全局与设备设置，调整滑块交互。新增部分 HyperX 飓风 3 无线版和 Cloud Flight 2 Wireless 接收器的电量读取，改善拯救者 M600 开机识别与雷蛇毒蝰终极版底座充电显示。部分设备仍待真机复测。",
-  "sha256": "EA2AF20DFF629C1A6B4C9E4FDA0523684676242A8463ECA7BBAD37DC16F573E3",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.34/Octans-Setup-v2.1.34.exe",
+  "version": "2.1.35",
+  "notes": "Octans v2.1.35 新增 ROG 月刃和战刃 III Wireless AimPoint 的无线及有线电量读取，改善部分狼蛛 F99 无线接收器的电量漏读，并修复面板绘制异常后的恢复问题。部分设备仍待真机复测。",
+  "sha256": "3CEF5C73AC39E651613A57863DC4479E2DABFBD41A0C4455D14D3D6BF374F236",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
