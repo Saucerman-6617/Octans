@@ -283,6 +283,7 @@ typedef enum octans_proto_variant {
     VAR_HX_CLOUD3_0FCC,
     VAR_HX_FLIGHT2,
     VAR_ROG_AIMPOINT,
+    VAR_INDEP_DAILING_G4,
     OCTANS_VARIANT_COUNT /* Append variants above this sentinel. */
 } octans_proto_variant_t;
 
@@ -3689,6 +3690,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("MelGeek", "MADE90 PW", 0x3854, 0x0303, 0xFF60, 0x0061, 2,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_MELGEEK_MADE90,
      TX_LISTEN, 0, 65, 0, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
+    /* DaiLing HUB 1.0.31. Shared S-Drive transport, product and report IDs required. */
+    OCTANS_PROTO("DAILING", "DaiLing G4", 0x3654, 0x5055, 0xFF05, 0x0001, 4,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DAILING_G4,
+     TX_OUTPUT_INTR, 0xCD, 64, 0xCE, CURVE_NONE, PROTO_F_DRAIN_FIRST),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);

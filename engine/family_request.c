@@ -7139,10 +7139,24 @@ static int is_cherry_mw5500(const octans_hid_info_t *info) {
            _wcsicmp(info->product, L"MW5500 Dongle") == 0;
 }
 
+int octans_proto_is_aula_f87v2d_name(const wchar_t *name) {
+    return _wcsicmp(name, L"AULA F87ProV2D Dongle") == 0 ||
+           _wcsicmp(name, L"AULA F87ProV2D  Dongle") == 0;
+}
+
 int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info) {
     return !info->is_bluetooth && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
-           (_wcsicmp(info->product, L"AULA F87ProV2D Dongle") == 0 ||
-            _wcsicmp(info->product, L"AULA F87ProV2D  Dongle") == 0);
+           octans_proto_is_aula_f87v2d_name(info->product);
+}
+
+/* #180: the V2C receiver has FF80:0001 and FF70:0071. AULA HUB
+ * 2.9.7 accepts FF80 for device info. FF70 is an alias for NOVA98,
+ * not a second battery source for this F87. */
+static int f87v2c_aux(const octans_hid_info_t *h) {
+    return h->vid == 0x0C45 && h->pid == 0xFEFC && !h->is_bluetooth &&
+           h->interface_num == 3 && h->usage_page == 0xFF70 && h->usage == 0x71 &&
+           h->input_len == 65 && h->output_len == 65 && !h->feature_len &&
+           !_wcsicmp(h->manufacturer, L"HFD") && !_wcsicmp(h->product, L"AULA F87ProV2C Dongle");
 }
 
 /* #61/#239: scope the wake guard to the captured Qingyu receiver.
@@ -7303,7 +7317,7 @@ int octans_proto_no_power_group(const octans_hid_info_t *info,
     /* #169: the 2915 lighting dock is never a battery receiver, including
      * on sibling interfaces and the standard HID battery fallback. */
     if (info && info->vid == 0x38A6u && info->pid == 0x2915u) return 1;
-    if (info && (is_flydigi_cooler(info) || iqunix_group(info, all, count))) return 1;
+    if (info && (is_flydigi_cooler(info) || f87v2c_aux(info) || iqunix_group(info, all, count))) return 1;
     if (!info || info->vid != 0x258A || info->pid != 0x010C || info->is_bluetooth) return 0;
     if (octans_f99_route(info, all, count)) return 1;
     if (is_bytech_wired_no_power_010c(info)) return 1;
@@ -7502,6 +7516,20 @@ static int windows_battery_only(const octans_hid_info_t *info) {
     return octans_ths319pro(info) || octans_ganss_b5_receiver(info) || octans_gm55_receiver(info);
 }
 
+/* #310/#312/#313: no battery replies on these exact audio collections.
+ * Skip wildcard and broad probes only. Leave explicit rules, standard HID
+ * battery features and the existing Windows property allowlist alone. */
+static int skip_unmatched_audio_probes(const octans_hid_info_t *h) {
+    if (h->version != 0x0100 || h->is_bluetooth || h->is_system_exclusive || h->open_error ||
+        h->interface_num != 3 || h->usage_page != 0xFF02 || h->usage != 2 ||
+        h->input_len != h->output_len || h->feature_len) return 0;
+    if (h->vid == 0x0D8C && h->pid == 0x035B && h->input_len == 65)
+        return !_wcsicmp(h->manufacturer, L"THI Headphone") && !_wcsicmp(h->product, L"THS326");
+    if (h->input_len != 64 || _wcsicmp(h->manufacturer, L"Jieli Technology")) return 0;
+    return (h->vid == 0x3654 && h->pid == 0x4255 && !_wcsicmp(h->product, L"DaiLing G3")) ||
+           (h->vid == 0x35BB && h->pid == 0xA209 && !_wcsicmp(h->product, L"HECATE G2无线版"));
+}
+
 static int mchose_g98v2_control(const octans_hid_info_t *info);
 
 /* M HUB v3.21.37 lists the 2001 keyboard receiver. The G87 capture
@@ -7533,7 +7561,7 @@ static int rk_r75_pro_no_battery(const octans_hid_info_t *h) {
 }
 
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
-    if (rk_r75_pro_no_battery(info)) return 1;
+    if (rk_r75_pro_no_battery(info) || f87v2c_aux(info) || skip_unmatched_audio_probes(info)) return 1;
     if (info->vid == 0x3854 && info->pid == 0x0303) return 1;
     if (info->vid == 0x362D && (info->pid == 0xD028 || info->pid == 0xD204)) return 1;
     if (dareu_0037_tg(info) || g87_event_iface(info)) return 1;
@@ -7720,7 +7748,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
                info->interface_num == 0 && info->usage_page == 0xFF01 && info->usage == 1 &&
                info->input_len == 65 && info->output_len == 65 && !info->feature_len;
-    if (is_flydigi_cooler(info) || iqunix_receiver(info)) return 0;
+    if (is_flydigi_cooler(info) || f87v2c_aux(info) || iqunix_receiver(info)) return 0;
     if (hyperx_audio_331(info->vid, info->pid)) {
         /* No wildcard traffic on the charging cable or Flight 2's FF13 sibling. */
         if (pid != info->pid || info->is_bluetooth || info->is_system_exclusive ||
@@ -7793,6 +7821,13 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                (info->input_len == 64u || info->input_len == 65u) &&
                info->output_len == info->input_len;
     }
+    /* #39: only this collection accepts the three-block manual read.
+     * Do not fall back to the generic one-packet query on a sibling. */
+    if (octans_proto_is_aula_f87v2d_dongle(info))
+        return e->variant == VAR_INDEP_AULA_KBD_AA && vid == info->vid && pid == info->pid &&
+               !info->open_error && !info->is_system_exclusive && info->interface_num == 3 &&
+               info->usage_page == 0xFF60 && info->usage == 0x61 &&
+               info->input_len == 33 && info->output_len == 33 && !info->feature_len;
     /* #274: Never bind Rapoo passive/push rows to oversized 513B OTA collections. */
     if (e->family == FAM_RAPOO_PUSH && info->input_len > 512u) return 0;
     if (info->vid == 0x391Du && falcon3_ldms(info->pid)) {
@@ -7861,11 +7896,16 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                info->input_len == 64 && info->output_len == 64 && !info->feature_len &&
                !info->is_system_exclusive && !info->is_bluetooth && !info->open_error &&
                !_wcsicmp(info->product, L"PRO X 2 LIGHTSPEED");
-    if (info->vid == 0x3654u && info->pid == 0x5055u)
-        return e->variant == VAR_INDEP_ZG4 && info->interface_num == 4 &&
-               !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
-               info->input_len == 64 && info->output_len == 64 &&
-               info->usage_page == 0xFF05 && info->usage == 1 && !_wcsicmp(info->product, L"ZhuAudio ZG4");
+    if (info->vid == 0x3654u && info->pid == 0x5055u) {
+        if (info->interface_num != 4 || info->is_bluetooth || info->is_system_exclusive ||
+            info->feature_len || info->input_len != 64 || info->output_len != 64 ||
+            info->usage_page != 0xFF05 || info->usage != 1) return 0;
+        if (e->variant == VAR_INDEP_DAILING_G4)
+            return !info->open_error && !_wcsicmp(info->manufacturer, L"Jieli Technology") &&
+                   !_wcsicmp(info->product, L"DaiLing G4");
+        return e->variant == VAR_INDEP_ZG4 && !_wcsicmp(info->product, L"ZhuAudio ZG4");
+    }
+    if (e->variant == VAR_INDEP_DAILING_G4) return 0;
     /* #134 real probe: only MI_05 FF00:0001 exposes 64-byte FF features.
      * Exclude the 000C and FFC0 siblings even when the headset is off. */
     if (info->vid == 0x1532u && info->pid == 0x051Au)
@@ -11337,12 +11377,21 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         octans_hid_close(&dev);
         return ok;
     }
+    /* Draining also reads the device. Validate the opened collection first.
+     * DaiLing HUB 1.0.31 app.so 1059944/1059b7a/1060c00 uses property 07. */
+    uint8_t req[128];
+    const int f87v2d = e->variant == VAR_INDEP_AULA_KBD_AA && octans_proto_is_aula_f87v2d_dongle(info);
+    if ((e->variant == VAR_INDEP_DAILING_G4 && (!dev.can_read || dev.feature_len ||
+         !octans_hid_has_io_reports(&dev, 0xCE, 0xCD, req, 64))) ||
+        (f87v2d && (!dev.can_read || dev.feature_len || dev.input_len != 33 || dev.output_len != 33))) {
+        octans_hid_close(&dev);
+        return 0;
+    }
     if (e->flags & PROTO_F_DRAIN_FIRST) {
         octans_hid_drain(&dev, 32);
     }
 
     int ok = 0;
-    uint8_t req[128];
     uint8_t resp[128];
     memset(req, 0, sizeof(req));
     octans_proto_variant_t var = e->variant;
@@ -11406,7 +11455,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         octans_proto_build_pro_x2(req);
         ok = hid_query_tx_ctx(&dev, 3, req, 64, 4, 125, -64, wrap_plain_parse,
                               (void *)octans_proto_parse_pro_x2, out);
-    } else if (var == VAR_INDEP_ZG4 && dev.can_read) {
+    } else if ((var == VAR_INDEP_ZG4 || var == VAR_INDEP_DAILING_G4) && dev.can_read) {
         ok = query_zg4(&dev, req, out);
     } else if (e->variant == VAR_SINO_OYREIN_PONG_ZERO || e->variant == VAR_SINO_LUNAFURY) {
         if (dev.feature_len == 65u) {
@@ -12530,11 +12579,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             /* 32 bytes, report 0. CRC16-CCITT over the zero-filled request, little endian. */
             static const uint8_t battery[33] = {0,0x51,0x16,[7]=0xB5,0x38};
             ok = hid_query_tx_ctx(&dev, 3, battery, 33, 4, 150, 33, wrap_parse_family, (void *)e, out);
-        } else if (e->variant == VAR_INDEP_AULA_KBD_AA && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
-                   !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 3 &&
-                   info->usage_page == 0xFF60u && info->usage == 0x0061u &&
-                   dev.input_len == 33u && dev.output_len == 33u && dev.can_read &&
-                   wstr_contains_ascii_nocase(info->product, "AULA F87ProV2D")) {
+        } else if (f87v2d) {
             ok = query_aula_f87v2d_info(&dev, out);
         } else if (e->variant == VAR_INDEP_AULA_KBD_AA && is_langtu_t87_model(info) && dev.can_read) {
             ok = query_langtu_t87_info(&dev, out);
@@ -13992,7 +14037,8 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
          e->variant == VAR_HX_FLIGHT2 || e->variant == VAR_INDEP_MELGEEK_MADE90 ||
          (info->vid == 0x3854 && info->pid == 0x0303)) &&
         !octans_proto_matches_iface(e, info)) return 0;
-    if (rk_r75_pro_no_battery(info) || is_flydigi_cooler(info) || iqunix_group(info, ifaces, iface_count) ||
+    if (rk_r75_pro_no_battery(info) || is_flydigi_cooler(info) || f87v2c_aux(info) ||
+        iqunix_group(info, ifaces, iface_count) ||
         octans_f99_route(info, ifaces, iface_count) ||
         g87_event_sibling(info, ifaces, iface_count)) return 0;
     if (windows_battery_only(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info)) return 0;
@@ -14009,10 +14055,11 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (e->variant == VAR_KB_SEMICO_AA55 && info->vid == 0x1A2C && info->pid == 0x8FFF &&
         octans_ml7_route(info,ifaces,iface_count) == 1) return 0;
     /* User rules and discovery may bypass the normal table lookup. */
-    if ((e->variant == VAR_INDEP_ROG_CETRA_OW || (info->vid == 0x0B05 && info->pid == 0x1CAC) ||
+    if ((octans_proto_is_aula_f87v2d_dongle(info) ||
+         e->variant == VAR_INDEP_ROG_CETRA_OW || (info->vid == 0x0B05 && info->pid == 0x1CAC) ||
          e->variant == VAR_INDEP_XIAOMI_X1 || e->variant == VAR_INDEP_DAREU_A3 || (info->vid == 0x260D && info->pid == 0x2038) ||
          e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||
-         e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
+         e->variant == VAR_INDEP_ZG4 || e->variant == VAR_INDEP_DAILING_G4 || e->variant == VAR_RAZER_MABEL ||
          (info->vid == 0x3654u && info->pid == 0x5055u) ||
          e->variant == VAR_RAZER_NARI_ULTIMATE ||
          (info->vid == 0x1532u && (info->pid == 0x051Au || info->pid == 0x053Cu)) ||

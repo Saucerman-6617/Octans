@@ -445,7 +445,6 @@ octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
     load_persisted_aliases(eng);
     load_user_rules(eng);
     if (eng->cfg.ui_notify) octans_history_load(&eng->history, eng->ini_path);
-    eng->poll_mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
     return eng;
 }
 
@@ -1319,6 +1318,16 @@ static void misiom_commit(octans_engine_t *eng, octans_misiom_inventory_t *audio
     }
 }
 
+/* A parent tag may be absent for one enumeration. Two different known
+ * parents always identify distinct receivers. Only use for presence checks. */
+static int same_poll_source(const char *a, const char *b) {
+    if (!strcmp(a, b)) return 1;
+    const char *ta = strchr(a, '@'), *tb = strchr(b, '@');
+    if (!!ta == !!tb) return 0;
+    size_t n = ta ? (size_t)(ta - a) : (size_t)(tb - b);
+    return n == strlen(ta ? b : a) && !strncmp(a, b, n);
+}
+
 /* A timeout is not an unplug. Preserve the panel cache and manual pins even
  * after a complete inventory loses the last known path of a dual-mode device. */
 static int source_removed(const octans_engine_t *eng, const octans_device_slot_t *s,
@@ -1342,18 +1351,10 @@ static int source_removed(const octans_engine_t *eng, const octans_device_slot_t
             /* A transient failure to open a Switch collection prevents its
              * normal grouping, but enumeration still provides the full path. */
             uint64_t path = !strncmp(group, "swpro:", 6) ? strtoull(group + 6, NULL, 16) : 0;
-            const char *tag = strchr(group, '@');
             for (size_t j = 0; j < eng->iface_count; ++j) {
                 const octans_hid_info_t *h = &eng->ifaces[j];
-                if (!strcmp(group, h->group_key) ||
+                if (same_poll_source(group, h->group_key) ||
                     (path && octans_hotplug_path_key(h->path) == path)) return 0;
-                /* The parent tag may be absent for one enumeration. Do not
-                 * confuse two positively identified instances of one model. */
-                const char *other = strchr(h->group_key, '@');
-                if ((tag && !other && (size_t)(tag - group) == strlen(h->group_key) &&
-                     !strncmp(group, h->group_key, (size_t)(tag - group))) ||
-                    (!tag && other && (size_t)(other - h->group_key) == strlen(group) &&
-                     !strncmp(group, h->group_key, (size_t)(other - h->group_key)))) return 0;
             }
         }
     }
@@ -1595,13 +1596,23 @@ static int f99_slot(const octans_device_slot_t *s) {
            !strncmp(s->last_stable_id, "f99:", 4);
 }
 
+static int manual_f87_slot(const octans_device_slot_t *s) {
+    return s->view.vid == 0x0C45 && s->view.pid == 0xFEFE &&
+           s->view.conn == OCTANS_CONN_DONGLE_24G && !s->poll_group[1][0] &&
+           s->poll_protocol[0] && g_protocols[s->poll_protocol[0]-1].variant == VAR_INDEP_AULA_KBD_AA &&
+           octans_proto_is_aula_f87v2d_name(s->raw_name);
+}
+
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int reason) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
     if (octans_hid_paused()) return OCTANS_ERR_IO;
     size_t shown = 0;
     eng->scanning_generation = InterlockedCompareExchange(&eng->generation, 0, 0);
-    /* Serialize HID/BT hardware polling across Octans.exe and octans-cli.exe to prevent report contention. */
+    /* A temporary failure to open the shared mutex must not disable every
+     * future scan. Retry on the next scheduled or manual poll, never unlocked. */
+    if (!eng->poll_mutex)
+        eng->poll_mutex = octans_hid_open_poll_mutex(L"Local\\OctansHidPollMutex");
     DWORD lock = eng->poll_mutex ? octans_hid_wait(eng->poll_mutex, 5000u) : WAIT_FAILED;
     if (lock != WAIT_OBJECT_0 && lock != WAIT_ABANDONED) {
         if (eng->cfg.debug_log) fprintf(stderr, "[octans] could not acquire HID poll mutex\n");
@@ -2492,7 +2503,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             /* A missed reading alone does not prove the device was unplugged. */
             if (((s->view.vid == 0x057E && s->view.pid == 0x2009 &&
                   !strncmp(s->poll_group[0], "swpro:", 6)) ||
-                 f99_slot(s)) &&
+                 f99_slot(s) || manual_f87_slot(s)) &&
                 source_removed(eng, s, disconnected, &audio)) {
                 s->poll_deferred = 0;
                 s->drop_when_missing = 1;
@@ -2511,6 +2522,26 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     !strcmp(h->group_key, s->poll_group[cable])) break;
             }
             if (k == eng->iface_count) s->drop_when_missing = 1;
+        }
+    }
+    /* #39: the receiver stays reachable after a skipped poll or a missed
+     * manual read. Preserve only the original sample, never advance its age.
+     * An open failure can hide the report lengths and the product name. */
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_device_slot_t *s = &eng->merge.slots[i];
+        if (!s->in_use || !manual_f87_slot(s) || s->drop_when_missing) continue;
+        for (size_t j = 0; j < eng->iface_count; ++j) {
+            const octans_hid_info_t *h = &eng->ifaces[j];
+            if (h->vid != s->view.vid || h->pid != s->view.pid || h->is_bluetooth ||
+                h->interface_num != 3 || !same_poll_source(s->poll_group[0], h->group_key)) continue;
+            if (h->open_error) {
+                if (h->product[0] && !octans_proto_is_aula_f87v2d_name(h->product)) continue;
+            } else if (!octans_proto_is_aula_f87v2d_dongle(h) ||
+                       !octans_proto_matches_iface(&g_protocols[s->poll_protocol[0]-1], h)) continue;
+            s->hold_query = 1;
+            if (s->view.battery_percent >= 0 && now_ms - s->last_valid_ms > OCTANS_ASLEEP_KEEP_MS)
+                s->poll_deferred = 0;
+            break;
         }
     }
     for (size_t i = 0; i < eng->iface_count; ++i)

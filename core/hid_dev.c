@@ -172,6 +172,16 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
     return 0;
 }
 
+int octans_hid_has_io_reports(const octans_hid_dev_t *dev, uint8_t in_id, uint8_t out_id,
+                              uint8_t *scratch, size_t report_len) {
+    if (!dev || !dev->preparsed || !scratch || !report_len ||
+        dev->input_len != report_len || dev->output_len != report_len) return 0;
+    return HidP_InitializeReportForID(HidP_Input, in_id, dev->preparsed, (PCHAR)scratch,
+                                     (ULONG)report_len) == HIDP_STATUS_SUCCESS &&
+           HidP_InitializeReportForID(HidP_Output, out_id, dev->preparsed, (PCHAR)scratch,
+                                     (ULONG)report_len) == HIDP_STATUS_SUCCESS;
+}
+
 void octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count) {
     if (dev && dev->can_read && dev->h_read && dev->h_read != INVALID_HANDLE_VALUE)
         (void)HidD_SetNumInputBuffers(dev->h_read, count);

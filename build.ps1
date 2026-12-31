@@ -234,7 +234,7 @@ $scanMocks = @("merge_apply", "usb_battery", "hid_enumerate_checked", "hotplug_c
                "hid_write_output_intr_timed", "hid_set_output_timed", "hid_read_input")
 # Keep the real Misiom inventory and fallbacks, substituting only the Win32 transport.
 $scanArgs = $cFlags + @("-DOCTANS_SCAN_TEST", "tests\test_device_scan.c", "tests\scan_engine.c",
-                       "tests\test_misiom_io.c", "-o", "build\test_device_scan.exe") +
+                       "tests\test_misiom_io.c", "-Wl,--wrap=HidP_InitializeReportForID", "-o", "build\test_device_scan.exe") +
             @($appObjs | Where-Object { $_ -ne $resObj -and $_ -notlike "*\app_main.o" -and $_ -notlike "*\engine.o" -and $_ -notlike "*\misiom.o" }) +
             @($scanMocks | ForEach-Object { "-Wl,--wrap=octans_$_" }) + $backendLibs
 & clang @scanArgs

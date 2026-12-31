@@ -1,6 +1,7 @@
 /* Hardware-free replay of the production scan loop. Each restart creates
  * a new engine; only the test profile survives between launches. */
 #include <windows.h>
+#include <hidsdi.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -47,6 +48,7 @@ static HANDLE stop;
  * and retention boundaries without delaying or changing the worker clock. */
 static uint64_t merge_time;
 uint64_t scan_time; /* tests/scan_engine.c, zero outside the timed replay */
+extern const wchar_t *scan_mutex_name;
 void __real_octans_merge_apply(octans_merge_state_t *, const octans_proto_reading_t *, size_t, uint64_t);
 void __wrap_octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *r,
                                size_t count, uint64_t now) {
@@ -77,6 +79,7 @@ size_t __wrap_octans_hid_enumerate_checked(octans_hid_info_t *out, size_t cap, i
  * transports are mocked. A scan must not touch the host's real HID bus. */
 static int qy_level, qy_queries;
 static int replay, opens, closes, identities, heartbeats, queues, packets, command;
+static int f87_writes, f87_level, f87_pending;
 enum { K98_PRO, OTHER_MODEL, BAD_SUM, BAD_LENGTH, NO_REPLY };
 static int scenario;
 enum { ROSE_INTR_OK, ROSE_CONTROL_OK, ROSE_BOTH_FAIL, ROSE_SILENT, ROSE_PUSH, ROSE_STATUS_ONLY,
@@ -110,6 +113,20 @@ static uint8_t rose_query[64];
 enum { ZG4_LATE, ZG4_BUSY, ZG4_SILENT, ZG4_STALE, ZG4_UNPLUG };
 static int zg4_writes, zg4_reads;
 static uint8_t zg4_seq;
+static int hub_reports, hub_checks, hub_drains, hub_live_feature;
+
+/* Keep the real report check and replace only the Windows descriptor parser. */
+NTSTATUS NTAPI __wrap_HidP_InitializeReportForID(HIDP_REPORT_TYPE type, UCHAR id,
+                                                 PHIDP_PREPARSED_DATA data, PCHAR buf, ULONG len) {
+    CHECK((void *)data == &hub_reports && len == 64 && buf);
+    CHECK(!_wcsicmp(devices[0].product, L"DaiLing G4"));
+    CHECK(!hub_drains && !zg4_writes && !zg4_reads);
+    CHECK(hub_checks == 0 ? (type == HidP_Input && id == 0xCE)
+                          : (type == HidP_Output && id == 0xCD));
+    ++hub_checks;
+    memset(buf, 0xAB, len);
+    return hub_checks <= hub_reports ? HIDP_STATUS_SUCCESS : HIDP_STATUS_REPORT_DOES_NOT_EXIST;
+}
 static int cetra_mask, model_reads;
 static int identity_result, identity_reads, identity_k1;
 static int bykc_reads, bykc_drop, vendor_writes, vendor_silent;
@@ -127,6 +144,10 @@ static int sim25_pulse[2];
 static uint8_t sim25_pulse_raw[2];
 
 int __wrap_octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *b, size_t n) {
+    if (scan_mutex_name && dev->feature_len == 65) {
+        CHECK(n == 65 && b[0] == 0x11 && b[1] == 0xF9);
+        return 0;
+    }
     if (!viper_case || n != 91 || dev->feature_len != 91) return -1;
     CHECK(!b[0] && b[2]<31 && b[6]==2 && b[7]==7 && b[8]==(vendor_writes==1 ? 0x80 : 0x84));
     if (vendor_writes) CHECK(b[2]==(viper_tx+1)%31);
@@ -137,6 +158,13 @@ int __wrap_octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *b, size_
 }
 
 int __wrap_octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t id, uint8_t *b, size_t n) {
+    if (scan_mutex_name && dev->feature_len == 65 && id == 0x11 && n == 65) {
+        /* #120: the live 98% came from FF01, after both HID4D attempts missed. */
+        const uint8_t a5[65] = {0x11,0xF9,0x1B,0xBE,0xFE,0xEE,0xF9,0xFD,0xFE,0xFE,0xF6,
+            0x9D,0xFF,0x9B,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+        memcpy(b, a5, n);
+        return 65;
+    }
     if (viper_case && n==91) {
         CHECK(id==0 && vendor_writes && dev->feature_len==91);
         memset(b,0,n);
@@ -166,6 +194,7 @@ int __wrap_octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t id, uint8_t *b,
 }
 
 int __wrap_octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *b, size_t n) {
+    if (scan_mutex_name && dev->feature_len) return -1;
     if (sim25_mode) {
         if (sim25_writes < 8) {
             size_t cp = n < 8 ? n : 8;
@@ -190,6 +219,12 @@ int __wrap_octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *b, size
 
 int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
     memset(dev, 0, sizeof(*dev));
+    if (scan_mutex_name && (!wcscmp(path, L"a5-61") || !wcscmp(path, L"a5-65"))) {
+        dev->input_len = dev->output_len = dev->feature_len = !wcscmp(path, L"a5-61") ? 61 : 65;
+        dev->can_read = rd;
+        dev->can_write = wr;
+        return 0;
+    }
     if (viper_case && !wcscmp(path,L"viper")) {
         CHECK(!wr && !rd);
         dev->feature_len=91;
@@ -274,6 +309,10 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
           !wcscmp(path,L"hid#dev&mi_01&col01#x") || !wcscmp(path,L"hid#cable&mi_01&col01#x") || !wcscmp(path, L"shared")));
     *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
                               .output_len=devices[i].output_len};
+    if (devices[i].vid == 0x3654 && devices[i].pid == 0x5055) {
+        dev->preparsed = &hub_reports;
+        dev->feature_len = (uint16_t)hub_live_feature;
+    }
     ++opens;
     return 0;
 }
@@ -286,9 +325,17 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
     if (dev->can_read || (viper_case && dev->feature_len==91)) ++closes;
     memset(dev, 0, sizeof(*dev));
 }
-void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
+void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) {
+    if (dev->preparsed == &hub_reports) {
+        CHECK(count == 32 && !hub_drains && !zg4_writes);
+        if (!_wcsicmp(devices[0].product, L"DaiLing G4"))
+            CHECK(hub_checks == 2 && hub_reports == 2 && !dev->feature_len);
+        ++hub_drains;
+    }
+}
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (scan_mutex_name && dev->feature_len) return -1;
     if (compx_case) {
         CHECK(len==20 && !memcmp(b,(uint8_t[20]){0x13,0x4A,1,[19]=0x5E},20));
         ++vendor_writes;
@@ -386,6 +433,13 @@ int __wrap_octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *b, 
     return scenario == ROSE_CONTROL_OK ? 0 : -1;
 }
 int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (f87_level) {
+        unsigned block = f87_writes++ % 3;
+        uint8_t req[33] = {0, 0xAA, 0x10, block == 2 ? 8 : 24, block * 24, 0, 0, block == 2};
+        CHECK(dev->input_len == 33 && len == 33 && !memcmp(b, req, 33));
+        f87_pending = 1;
+        return 0;
+    }
     if (aimpoint_case) {
         CHECK(len == 65 && !memcmp(b, (uint8_t[65]){0,0x12,7}, 65));
         ++vendor_writes;
@@ -428,7 +482,8 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
         return 0;
     }
     if (devices[0].vid == 0x3654) {
-        CHECK(len == 64 && b[0] == 0xCD && b[7] && b[9] == 0xFE && b[10] == 7);
+        const uint8_t expected[64] = {0xCD,0xEE,0x80,0,6,0,0xFF,b[7],2,0xFE,7,0xAA};
+        CHECK(len == 64 && b[7] && !memcmp(b, expected, sizeof(expected)));
         zg4_seq = b[7];
         ++zg4_writes;
         return 0;
@@ -460,6 +515,18 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (f87_level) {
+        if (!f87_pending || f87_level < 0) return 0;
+        f87_pending = 0;
+        unsigned block = (f87_writes - 1) % 3;
+        uint8_t rep[33] = {0, 0x55, 0x10, block == 2 ? 8 : 24, block * 24, 0, 0, block == 2};
+        if (!block) { rep[26] = (uint8_t)f87_level; rep[27] = 2; }
+        CHECK(cap >= sizeof(rep));
+        if (cap < sizeof(rep)) return -1;
+        memcpy(b, rep, sizeof(rep));
+        return sizeof(rep);
+    }
+    if (scan_mutex_name && dev->feature_len) return 0;
     if (compx_case) {
         CHECK(cap>=20 && ms==200);
         ++packets;
@@ -615,7 +682,7 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
             memcpy(b, ack, sizeof(ack));
         } else {
             uint8_t seq = (uint8_t)(zg4_seq + (pos != 2 || scenario == ZG4_STALE));
-            const uint8_t level[64] = {0xCE,0xEA,0x80,0,8,0,0xFF,seq,4,7,100,0,0,0xAA};
+            const uint8_t level[64] = {0xCE,0xEA,0x80,0,8,0,0xFF,seq,4,7,hub_reports ? 0xC9 : 100,0,0,0xAA};
             memcpy(b, level, sizeof(level));
         }
         return 64;
@@ -1737,6 +1804,56 @@ static void test_windows_only_receivers(void) {
         CHECK(property_reads==7 && !opens && !vendor_writes);
         octans_engine_destroy(eng);
     }
+    devices[0]=saved;
+    replay=0;
+}
+
+/* #310/#312/#313. No system battery was established for these receivers.
+ * Even a positive mock must not create a card or enable generic probes. */
+static void test_unmatched_audio_receivers(void) {
+    static const octans_hid_info_t samples[] = {
+        {.vid=0x3654,.pid=0x4255,.version=0x0100,.interface_num=3,
+            .usage_page=0xFF02,.usage=2,.input_len=64,.output_len=64,
+            .group_key="g3",.path=L"audio",.manufacturer=L"Jieli Technology",.product=L"DaiLing G3"},
+        {.vid=0x0D8C,.pid=0x035B,.version=0x0100,.interface_num=3,
+            .usage_page=0xFF02,.usage=2,.input_len=65,.output_len=65,
+            .group_key="ths",.path=L"audio",.manufacturer=L"THI Headphone",.product=L"THS326"},
+        {.vid=0x35BB,.pid=0xA209,.version=0x0100,.interface_num=3,
+            .usage_page=0xFF02,.usage=2,.input_len=64,.output_len=64,
+            .group_key="g2",.path=L"audio",.manufacturer=L"Jieli Technology",.product=L"HECATE G2无线版"}
+    };
+    octans_hid_info_t saved=devices[0];
+    int old_pct=property_pct;
+    present=replay=1;
+    for (size_t i=0; i<ARRAYSIZE(samples); ++i) {
+        devices[0]=samples[i];
+        CHECK(octans_proto_skip_generic_iface(devices));
+        int matches=0;
+        for (size_t j=0;j<g_protocols_count;++j)
+            matches+=octans_proto_matches_iface(g_protocols+j,devices);
+        CHECK(!matches);
+        octans_user_rule_t auto_rule={.vid=devices[0].vid,.pid=devices[0].pid,
+            .usage_page=0xFF02,.usage=2,.interface_num=3,.template_variant=VAR_JIELI_TLV,.is_auto=1};
+        CHECK(!octans_broad_rule_allowed(&auto_rule,devices,1,0));
+        octans_hid_info_t other=devices[0];
+        other.product[0]=L'X';
+        CHECK(!octans_proto_skip_generic_iface(&other));
+        other=devices[0]; other.version++;
+        CHECK(!octans_proto_skip_generic_iface(&other));
+        other=devices[0]; other.interface_num++;
+        CHECK(!octans_proto_skip_generic_iface(&other));
+        other=devices[0]; other.manufacturer[0]=L'X';
+        CHECK(!octans_proto_skip_generic_iface(&other));
+
+        octans_engine_t *eng=octans_engine_create(NULL);
+        octans_device_view_t v;
+        property_reads=opens=vendor_writes=0;
+        property_pct=77;
+        CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+        CHECK(!property_reads && !opens && !vendor_writes);
+        octans_engine_destroy(eng);
+    }
+    property_pct=old_pct;
     devices[0]=saved;
     replay=0;
 }
@@ -3075,26 +3192,59 @@ static void test_hyperx_transport(void) {
     replay = vendor_silent = 0;
 }
 
-static void test_zg4_replies(void) {
+static void test_hub_replies(int dailing) {
     present = 1;
     replay = 1;
     devices[0] = (octans_hid_info_t){.vid=0x3654,.pid=0x5055,.interface_num=4,
         .usage_page=0xFF05,.usage=1,.input_len=64,.output_len=64,.path=L"vendor",
         .group_key="zg4",.product=L"ZhuAudio ZG4",.manufacturer=L"Jieli Technology"};
+    if (dailing) wcscpy(devices[0].product, L"DaiLing G4");
+    hub_reports=2*dailing;
     for (scenario = ZG4_LATE; scenario <= ZG4_UNPLUG; ++scenario) {
-        zg4_writes = zg4_reads = opens = closes = 0;
+        zg4_writes = zg4_reads = opens = closes = hub_checks = hub_drains = 0;
         octans_engine_t *eng = octans_engine_create(NULL);
         CHECK(!octans_engine_poll(eng, 1));
         CHECK(opens == 1 && closes == 1 && zg4_writes == 1);
+        CHECK(hub_checks == 2*dailing && hub_drains == 1);
         octans_device_view_t v = {0};
         if (scenario == ZG4_LATE || scenario == ZG4_BUSY) {
             CHECK(zg4_reads == (scenario == ZG4_LATE ? 2 : 13));
-            CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 100);
+            CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == (dailing ? 73 : 100));
+            CHECK(!wcscmp(v.name,devices[0].product) && !wcscmp(v.brand,dailing ? L"DAILING" : L"ZhuAudio"));
+            CHECK(v.power_state == (dailing ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING));
         } else {
             CHECK(zg4_reads == (scenario == ZG4_STALE ? 16 : 1));
             CHECK(octans_engine_get_devices(eng, &v, 1) == 0);
         }
         octans_engine_destroy(eng);
+    }
+    hub_reports=0;
+    if (dailing) {
+        const octans_hid_info_t sample=devices[0];
+        for (int wrong=0; wrong<12; ++wrong) {
+            devices[0]=sample;
+            if (wrong==1) devices[0].manufacturer[0]=L'X';
+            if (wrong==2) wcscpy(devices[0].product,L"DaiLing G3");
+            if (wrong==3) devices[0].is_bluetooth=1;
+            if (wrong==4) devices[0].interface_num=3;
+            if (wrong==5) devices[0].usage_page=0xFF02;
+            if (wrong==6) devices[0].output_len=65;
+            if (wrong==7) devices[0].open_error=ERROR_ACCESS_DENIED;
+            if (wrong==8) devices[0].feature_len=1;
+            if (wrong==9) devices[0].usage=2;
+            hub_reports=wrong==10 ? 1 : wrong==11 ? 2 : 0;
+            hub_live_feature=wrong==11;
+            zg4_writes=zg4_reads=opens=closes=hub_checks=hub_drains=0;
+            octans_engine_t *eng=octans_engine_create(NULL);
+            octans_device_view_t v;
+            CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+            CHECK(hub_checks==(wrong==0 ? 1 : wrong==10 ? 2 : 0));
+            CHECK(opens==(wrong==0 || wrong>=10) && closes==opens);
+            CHECK(!hub_drains && !zg4_writes && !zg4_reads);
+            octans_engine_destroy(eng);
+        }
+        devices[0]=sample;
+        hub_reports=hub_live_feature=0;
     }
     replay = 0;
 }
@@ -3203,6 +3353,220 @@ static void test_rose_output(const wchar_t *ini) {
         CHECK(rose_writes==1 && !rose_controls && opens==1 && closes==1);
     }
     replay = 0;
+}
+
+static void test_f87v2c_collections(void) {
+    /* Both vendor collections from the #180 inventory. Give the other
+     * interface a plausible but different reply to expose ordering bugs. */
+    octans_hid_info_t saved[2] = {devices[0], devices[1]};
+    size_t old_present = present;
+    octans_hid_info_t control = {.vid=0x0C45, .pid=0xFEFC, .interface_num=2,
+        .usage_page=0xFF80, .usage=1, .input_len=33, .output_len=33,
+        .manufacturer=L"HFD", .product=L"AULA F87ProV2C Dongle", .path=L"v2c", .group_key="v2c"};
+    octans_hid_info_t aux = control;
+    aux.interface_num = 3;
+    aux.usage_page = 0xFF70;
+    aux.usage = 0x71;
+    aux.input_len = aux.output_len = 65;
+    wcscpy(aux.path, L"lt_usb"); /* slot 1 of the shared AA mock */
+    sim25_mode = 2;
+    sim25_reply_pct = 67;
+    sim25_reply_wired = 99;
+    replay = 1;
+    for (int first = 0; first < 2; ++first) {
+        devices[first] = control;
+        devices[1-first] = aux;
+        present = 2;
+        opens = closes = sim25_writes = 0;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v = {0};
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 67);
+        CHECK(opens == 1 && closes == 1 && sim25_writes == 1 && sim25_last_len[0] == 33);
+        octans_engine_destroy(eng);
+    }
+    present = 1;
+    devices[0] = aux;
+    opens = sim25_writes = 0;
+    octans_engine_t *eng = octans_engine_create(NULL);
+    CHECK(!octans_engine_poll(eng, 1) && !opens && !sim25_writes);
+    CHECK(octans_proto_skip_generic_iface(&aux));
+    const proto_entry_t *entry = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i)
+        if (g_protocols[i].variant == VAR_INDEP_AULA_KBD_AA &&
+            octans_proto_matches_iface(g_protocols+i, &control)) { entry = g_protocols+i; break; }
+    octans_proto_reading_t r = {0};
+    CHECK(entry && !octans_proto_matches_iface(entry, &aux));
+    CHECK(entry && !octans_proto_query_iface(entry, &aux, 0, 0, &r) && !opens && !sim25_writes);
+    wcscpy(aux.product, L"AULA NOVA98 Dongle");
+    CHECK(!octans_proto_skip_generic_iface(&aux) && octans_proto_matches_iface(entry, &aux));
+    octans_engine_destroy(eng);
+    sim25_mode = sim25_reply_pct = sim25_reply_wired = replay = 0;
+    memcpy(devices, saved, sizeof(saved));
+    present = old_present;
+}
+
+static void test_manual_f87(void) {
+    /* #39: writing anything can turn the backlight on. A scheduled skip
+     * must not manufacture a sleep event or refresh the last sample. */
+    octans_hid_info_t saved = devices[0];
+    size_t old_present = present;
+    for (int two_spaces = 0; two_spaces <= 1; ++two_spaces) {
+        devices[0] = (octans_hid_info_t){.vid=0x0C45, .pid=0xFEFE, .interface_num=3,
+            .usage_page=0xFF60, .usage=0x61, .input_len=33, .output_len=33,
+            .path=L"vendor", .product=L"AULA F87ProV2D Dongle", .group_key="manual87"};
+        if (two_spaces) wcscpy(devices[0].product, L"AULA F87ProV2D  Dongle");
+        present = replay = 1;
+        scan_time = 1000000;
+        f87_pending = f87_writes = 0;
+        f87_level = 88;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v = {0};
+        CHECK(octans_engine_poll_background(eng, 1) == OCTANS_OK);
+        CHECK(!octans_engine_get_devices(eng, &v, 1) && !f87_writes);
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_OK && f87_writes == 3);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 88);
+        uint64_t at = v.updated_ms;
+        CHECK(at == scan_time && !v.cached_reading);
+        scan_time += 15000;
+        CHECK(octans_engine_poll_background(eng, 0) == OCTANS_OK);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 88);
+        CHECK(v.cached_reading && v.updated_ms == at && v.power_state == OCTANS_PWR_CHARGING);
+        f87_level = -1;
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_OK && f87_writes == 4);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 88);
+        CHECK(v.cached_reading && v.updated_ms == at && v.power_state == OCTANS_PWR_CHARGING);
+        scan_time = at + OCTANS_ASLEEP_KEEP_MS + 1;
+        CHECK(octans_engine_poll_background(eng, 1) == OCTANS_OK && f87_writes == 4);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == -1);
+        f87_writes = f87_pending = 0;
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_OK && f87_writes == 1);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == -1);
+        CHECK(v.cached_reading && v.updated_ms == at && v.power_state == OCTANS_PWR_UNKNOWN);
+        f87_writes = f87_pending = 0;
+        f87_level = 73;
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_OK && f87_writes == 3);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 73);
+        CHECK(v.updated_ms == scan_time && !v.cached_reading);
+        present = 0;
+        CHECK(octans_engine_poll_background(eng, 1) == OCTANS_OK && f87_writes == 3);
+        CHECK(!octans_engine_get_devices(eng, &v, 1));
+        /* A receiver alone is not a reading, even after a successful
+         * session on the same port. */
+        present = 1;
+        f87_level = -1;
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_OK && f87_writes == 4);
+        CHECK(!octans_engine_get_devices(eng, &v, 1));
+        CHECK(octans_engine_poll_background(eng, 1) == OCTANS_OK && f87_writes == 4);
+        CHECK(!octans_engine_get_devices(eng, &v, 1));
+        octans_engine_destroy(eng);
+    }
+    /* Re-enumeration may lose the descriptor or the USB parent temporarily.
+     * An unrelated receiver on a different parent must never inherit a card. */
+    for (int loss = 0; loss < 3; ++loss) {
+        devices[0] = (octans_hid_info_t){.vid=0x0C45,.pid=0xFEFE,.interface_num=3,
+            .usage_page=0xFF60,.usage=0x61,.input_len=33,.output_len=33,
+            .path=L"vendor",.product=L"AULA F87ProV2D Dongle",.group_key="f87@22222222"};
+        if (loss == 2) strcpy(devices[0].group_key, "f87");
+        scan_time = 1000000;
+        f87_writes = f87_pending = 0;
+        f87_level = 88;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v = {0};
+        CHECK(!octans_engine_poll(eng, 1) && f87_writes == 3);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 88);
+        uint64_t at = v.updated_ms;
+        if (!loss) {
+            devices[0].open_error = ERROR_ACCESS_DENIED;
+            devices[0].usage_page = devices[0].usage = 0;
+            devices[0].input_len = devices[0].output_len = 0;
+            devices[0].product[0] = 0;
+        } else {
+            strcpy(devices[0].group_key, loss == 1 ? "f87" : "f87@22222222");
+        }
+        scan_time += 15000;
+        CHECK(!octans_engine_poll_background(eng, 1) && f87_writes == 3);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 88);
+        CHECK(v.power_state == OCTANS_PWR_CHARGING && v.cached_reading && v.updated_ms == at);
+        scan_time = at + OCTANS_ASLEEP_KEEP_MS + 1;
+        CHECK(!octans_engine_poll_background(eng, 1) && f87_writes == 3);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == -1);
+        CHECK(v.power_state == OCTANS_PWR_UNKNOWN && v.cached_reading && v.updated_ms == at);
+        if (loss == 2) present = 0;
+        else strcpy(devices[0].group_key, "f87@33333333");
+        CHECK(!octans_engine_poll_background(eng, 1) && f87_writes == 3);
+        CHECK(!octans_engine_get_devices(eng, &v, 1));
+        octans_engine_destroy(eng);
+    }
+    present = 1;
+    for (int wrong = 0; wrong < 5; ++wrong) {
+        devices[0] = (octans_hid_info_t){.vid=0x0C45,.pid=0xFEFE,.interface_num=3,
+            .usage_page=0xFF60,.usage=0x61,.input_len=33,.output_len=33,
+            .path=L"vendor",.product=L"AULA F87ProV2D Dongle",.group_key="aux87"};
+        if (wrong == 0) devices[0].interface_num = 4;
+        if (wrong == 1) devices[0].usage_page = 0xFF68;
+        if (wrong == 2) devices[0].usage = 2;
+        if (wrong == 3) devices[0].input_len = devices[0].output_len = 65;
+        if (wrong == 4) devices[0].feature_len = 1;
+        f87_writes = f87_pending = opens = 0;
+        f87_level = 0;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(!opens && !f87_writes && !octans_engine_get_devices(eng, &v, 1));
+        octans_engine_destroy(eng);
+    }
+    scan_time = f87_level = replay = 0;
+    devices[0] = saved;
+    present = old_present;
+}
+
+static void test_poll_mutex_recovery(void) {
+    /* #120: losing the shared lock must block all I/O, but only while unavailable. */
+    wchar_t name[80];
+    swprintf(name, ARRAYSIZE(name), L"Local\\OctansScanTest-%lu", GetCurrentProcessId());
+    octans_hid_info_t saved[ARRAYSIZE(devices)];
+    memcpy(saved, devices, sizeof(saved));
+    size_t old_present = present;
+    devices[0] = (octans_hid_info_t){.vid=0x41E4,.pid=0x1102,.version=0x141F,.interface_num=2,
+        .usage_page=0xFF0B,.usage=0x104,.input_len=61,.output_len=61,.feature_len=61,
+        .path=L"a5-61",.product=L"MCHOSE A5 V2 Ultra",.group_key="a5"};
+    devices[1] = devices[0];
+    devices[1].usage_page = 0xFF01;
+    devices[1].usage = 1;
+    devices[1].input_len = devices[1].output_len = devices[1].feature_len = 65;
+    wcscpy(devices[1].path, L"a5-65");
+    devices[2] = (octans_hid_info_t){.vid=0x38FF,.pid=1,.interface_num=3,.usage_page=0xFF66,
+        .usage=1,.input_len=64,.output_len=64,.path=L"rose",.group_key="rose",.product=L"ROSE FIRST ANGEL"};
+    present = 3;
+    replay = 1;
+    scan_mutex_name = name;
+    for (int manual = 0; manual <= 1; ++manual) {
+        HANDLE conflict = CreateEventW(NULL, TRUE, FALSE, name);
+        CHECK(conflict != NULL);
+        octans_engine_t *eng = octans_engine_create(NULL);
+        scenario = ROSE_OTHER_SEQUENCE;
+        rose_reads = rose_writes = 0;
+        int before = enumerations;
+        CHECK(octans_engine_poll_background(eng, 1) == OCTANS_ERR_IO);
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_ERR_IO);
+        CHECK(enumerations == before && !rose_writes);
+        CloseHandle(conflict);
+        CHECK((manual ? octans_engine_poll(eng, 1) : octans_engine_poll_background(eng, 0)) == OCTANS_OK);
+        octans_device_view_t v[2] = {0};
+        CHECK(octans_engine_get_devices(eng, v, 2) == 2 && rose_writes == 1);
+        int mouse_index = v[0].vid == 0x41E4 ? 0 : 1;
+        CHECK(v[mouse_index].vid == 0x41E4 && v[mouse_index].battery_percent == 98);
+        CHECK(v[1-mouse_index].vid == 0x38FF && v[1-mouse_index].battery_percent == 97);
+        HANDLE lock = OpenMutexW(SYNCHRONIZE, FALSE, name);
+        CHECK(lock != NULL);
+        if (lock) CloseHandle(lock);
+        octans_engine_destroy(eng);
+    }
+    scan_mutex_name = NULL;
+    replay = 0;
+    present = old_present;
+    memcpy(devices, saved, sizeof(saved));
 }
 
 static void test_keyboard_safety_33(void) {
@@ -3929,6 +4293,7 @@ int main(void) {
     test_puck_activity();
     test_windows_battery();
     test_windows_only_receivers();
+    test_unmatched_audio_receivers();
     test_rule_template();
     test_falcon3_extreme();
     test_falcon3_plus();
@@ -3946,8 +4311,12 @@ int main(void) {
     test_hyperx_dual_interface();
     test_rog_aimpoint();
     test_compx_fa09();
-    test_zg4_replies();
+    test_hub_replies(0);
+    test_hub_replies(1);
     test_rose_output(ini);
+    test_poll_mutex_recovery();
+    test_manual_f87();
+    test_f87v2c_collections();
     check_delayed_status(0x1411,ini);
     check_delayed_status(0x14A9,ini);
     check_delayed_status(0x1421,ini);

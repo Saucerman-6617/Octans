@@ -316,6 +316,7 @@ void octans_incott_g24_estimate(const octans_hid_info_t *info, octans_proto_read
 int octans_proto_is_incott_mouse(const octans_hid_info_t *info);
 int octans_proto_incott_listen_only(const octans_hid_info_t *info);
 void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
+int octans_proto_is_aula_f87v2d_name(const wchar_t *name);
 int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info);
 int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info);
 /* 1 when the receiver queued a key report since the previous call (passive typing probe). */

@@ -58,6 +58,10 @@ void octans_hid_observe_bind(octans_hid_dev_t *dev, const wchar_t *path);
  */
 int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_hid_dev_t *out);
 
+/** Check both report IDs against the open collection. Uses scratch only, no device I/O. */
+int octans_hid_has_io_reports(const octans_hid_dev_t *dev, uint8_t in_id, uint8_t out_id,
+                              uint8_t *scratch, size_t report_len);
+
 /** Best-effort, per read handle. On failure keep the Windows default. */
 void octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count);
 
