@@ -136,6 +136,117 @@ int main() {
     ActionSetDeviceAlert("first", true, 25);
     CHECK_AUTO(st.kind_overrides[0].kind == OCTANS_DEV_KEYBOARD && GetDeviceAlertThreshold(st, "first") == 25);
     st.kind_override_count = st.alert_config_count = 0;
+    // #234: multi-monitor display selection helpers (single, subset, all).
+    wchar_t spec[kTaskbarDisplayCap] = L"\\\\.\\DISPLAY1";
+    const wchar_t mons3[3][CCHDEVICENAME] = { L"\\\\.\\DISPLAY1", L"\\\\.\\DISPLAY2", L"\\\\.\\DISPLAY3" };
+    CHECK_AUTO(!DisplaySpecIsAll(spec) && DisplaySpecCount(spec) == 1 &&
+               DisplaySpecMatches(spec, L"\\\\.\\display1") && !DisplaySpecMatches(spec, L"\\\\.\\DISPLAY2"));
+    CHECK_AUTO(!DisplaySpecToggle(spec, L"\\\\.\\DISPLAY1", mons3, 3) && wcscmp(spec, L"\\\\.\\DISPLAY1") == 0);
+    CHECK_AUTO(DisplaySpecToggle(spec, L"\\\\.\\DISPLAY2", mons3, 3) && DisplaySpecCount(spec) == 2 &&
+               DisplaySpecMatches(spec, L"\\\\.\\DISPLAY1") && DisplaySpecMatches(spec, L"\\\\.\\DISPLAY2") &&
+               !DisplaySpecMatches(spec, L"\\\\.\\DISPLAY3"));
+    CHECK_AUTO(DisplaySpecToggle(spec, L"\\\\.\\DISPLAY1", mons3, 3) && DisplaySpecCount(spec) == 1 &&
+               !DisplaySpecMatches(spec, L"\\\\.\\DISPLAY1") && DisplaySpecMatches(spec, L"\\\\.\\DISPLAY2"));
+    CHECK_AUTO(DisplaySpecToggle(spec, L"*", mons3, 3) && DisplaySpecIsAll(spec) && DisplaySpecCount(spec) == -1 &&
+               DisplaySpecMatches(spec, L"\\\\.\\DISPLAY1") && DisplaySpecMatches(spec, L"\\\\.\\DISPLAY3"));
+    CHECK_AUTO(DisplaySpecToggle(spec, L"\\\\.\\DISPLAY3", mons3, 3) && !DisplaySpecIsAll(spec) &&
+               DisplaySpecCount(spec) == 2 && DisplaySpecMatches(spec, L"\\\\.\\DISPLAY1") &&
+               DisplaySpecMatches(spec, L"\\\\.\\DISPLAY2") && !DisplaySpecMatches(spec, L"\\\\.\\DISPLAY3"));
+    const wchar_t mons1[1][CCHDEVICENAME] = { L"\\\\.\\DISPLAY1" };
+    wcscpy(spec, L"*");
+    CHECK_AUTO(!DisplaySpecToggle(spec, L"\\\\.\\DISPLAY1", mons1, 1) && DisplaySpecIsAll(spec));
+    // Every visible screen can be selected, even when the serialized list exceeds 128 wchar_t.
+    {
+        wchar_t names[MAX_DEVICES][CCHDEVICENAME] = {};
+        wchar_t selected[kTaskbarDisplayCap] = {};
+        for (size_t i = 0; i < MAX_DEVICES; ++i) {
+            _snwprintf(names[i], CCHDEVICENAME, L"\\\\.\\DISPLAY%u", static_cast<unsigned>(i + 1));
+            CHECK_AUTO(DisplaySpecToggle(selected, names[i], names, static_cast<int>(i + 1)));
+            CHECK_AUTO(DisplaySpecCount(selected) == static_cast<int>(i + 1) &&
+                       DisplaySpecMatches(selected, names[i]));
+        }
+        CHECK_AUTO(!DisplaySpecToggle(selected, L"missing", names, MAX_DEVICES) &&
+                   DisplaySpecCount(selected) == static_cast<int>(MAX_DEVICES));
+        CHECK_AUTO(DisplaySpecToggle(selected, names[0], names, MAX_DEVICES) &&
+                   !DisplaySpecMatches(selected, names[0]) && DisplaySpecMatches(selected, names[9]));
+    }
+    wchar_t mon_sum[64] = {};
+    FormatDisplaySummary(L"*", mon_sum);
+    CHECK_AUTO(wcscmp(mon_sum, Tr(STR_ALL_DISPLAYS)) == 0);
+    FormatDisplaySummary(L"\\\\.\\DISPLAY1;\\\\.\\DISPLAY2", mon_sum);
+    CHECK_AUTO(mon_sum[0] != L'\0' && wcscmp(mon_sum, Tr(STR_ALL_DISPLAYS)) != 0);
+
+    // #272: hex color parsing, HSV/RGB round-trips, and per-device scale/color isolation.
+    uint32_t parsed_rgb = 0;
+    CHECK_AUTO(ParseHexColor(L"#FFFFFF", &parsed_rgb) && parsed_rgb == 0xFFFFFFu);
+    CHECK_AUTO(ParseHexColor(L" 34de89 ", &parsed_rgb) && parsed_rgb == 0x34DE89u);
+    CHECK_AUTO(!ParseHexColor(L"#FFF", &parsed_rgb) && !ParseHexColor(L"#GGGGGG", &parsed_rgb) &&
+               !ParseHexColor(L"1234567", &parsed_rgb) && !ParseHexColor(L"", &parsed_rgb));
+    CHECK_AUTO(!ParseHexColor(L"#00FF00AA", &parsed_rgb) && parsed_rgb == 0x34DE89u);
+    CHECK_AUTO(ParseHexColor(L"#000000", &parsed_rgb) && parsed_rgb == 0);
+    for (uint32_t c : {0x000000u, 0xFFFFFFu, 0xFF0000u, 0x00FF00u, 0x0000FFu, 0x34DE89u, 0x38BDF8u, 0xFFB02Eu, 0xFF5C6Cu}) {
+        float h = 0.f, sv = 0.f, vv = 0.f;
+        RgbToHsv(c, h, sv, vv);
+        const uint32_t rt = HsvToRgb(h, sv, vv);
+        const int dr = abs(static_cast<int>((c >> 16) & 0xFF) - static_cast<int>((rt >> 16) & 0xFF));
+        const int dg = abs(static_cast<int>((c >> 8) & 0xFF) - static_cast<int>((rt >> 8) & 0xFF));
+        const int db = abs(static_cast<int>(c & 0xFF) - static_cast<int>(rt & 0xFF));
+        CHECK_AUTO(dr <= 1 && dg <= 1 && db <= 1);
+    }
+    wchar_t col_lbl[32] = {};
+    FormatTextColorLabel(kTextColorAuto, col_lbl);
+    CHECK_AUTO(wcscmp(col_lbl, Tr(STR_FOLLOW_THEME)) == 0);
+    FormatTextColorLabel(kTextColorFlag | 0xFFFFFFu, col_lbl);
+    CHECK_AUTO(wcscmp(col_lbl, Tr(STR_WHITE)) == 0);
+    FormatTextColorLabel(kTextColorFlag | 0x123456u, col_lbl);
+    CHECK_AUTO(wcscmp(col_lbl, L"#123456") == 0);
+    // Resetting scale/color back to default releases per-device override bits.
+    {
+        DisplayPrefs dp = DisplayFor("dev_sc");
+        dp.capsule_scale = 250;
+        dp.capsule_text_color = kTextColorFlag | 0xFFFFFFu;
+        wcscpy(dp.taskbar_display, L"\\\\.\\DISPLAY1;\\\\.\\DISPLAY2");
+        ApplyDisplay("dev_sc", dp, DISP_SCALE | DISP_TEXT_COLOR | DISP_SCREEN);
+        CHECK_AUTO(DisplayFor("dev_sc").capsule_scale == 250 &&
+                   DisplayFor("dev_sc").capsule_text_color == (kTextColorFlag | 0xFFFFFFu) &&
+                   DisplaySpecCount(DisplayFor("dev_sc").taskbar_display) == 2 &&
+                   HasCustomField(DISP_SCALE) && HasCustomField(DISP_TEXT_COLOR) && HasCustomField(DISP_SCREEN));
+        dp.capsule_scale = kDefaultCapsuleScale;
+        dp.capsule_text_color = kTextColorAuto;
+        ApplyDisplay("dev_sc", dp, DISP_SCALE | DISP_TEXT_COLOR);
+        CHECK_AUTO(!HasCustomField(DISP_SCALE) && !HasCustomField(DISP_TEXT_COLOR) && HasCustomField(DISP_SCREEN));
+        DisplayPrefs gscreen = DisplayFor(nullptr);
+        wcscpy(gscreen.taskbar_display, L"*");
+        ApplyDisplay(nullptr, gscreen, DISP_SCREEN);
+        CHECK_AUTO(!HasCustomField(DISP_SCREEN) && DisplaySpecIsAll(DisplayFor("dev_sc").taskbar_display));
+    }
+
+    // A delayed tick must neither run a new animation nor acknowledge its pending frame.
+    {
+        HighRefreshPacer p;
+        p.active = p.use_mm = true;
+        p.generation = 2;
+        p.pending = 1;
+        CHECK_AUTO(!p.Acknowledge(1) && !p.pending);
+        p.pending = 2;
+        CHECK_AUTO(!p.Acknowledge(1) && p.pending == 2);
+        CHECK_AUTO(p.Acknowledge(2) && !p.Acknowledge(2));
+        p.pending = 2;
+        p.Stop();
+        CHECK_AUTO(!p.Acknowledge(2) && !p.pending && !p.IsFallback());
+    }
+
+    // #256: refresh-rate period calculation and default-off toggle state.
+    CHECK_AUTO(!st.high_refresh_anim);
+    CHECK_AUTO(HighRefreshPeriodMs(60) == 15 && HighRefreshPeriodMs(75) == 13 &&
+               HighRefreshPeriodMs(120) == 8 && HighRefreshPeriodMs(144) == 7 &&
+               HighRefreshPeriodMs(165) == 6 && HighRefreshPeriodMs(240) == 4 &&
+               HighRefreshPeriodMs(360) == 3 && HighRefreshPeriodMs(500) == 3);
+    ActionToggleHighRefreshAnim();
+    CHECK_AUTO(st.high_refresh_anim);
+    ActionToggleHighRefreshAnim();
+    CHECK_AUTO(!st.high_refresh_anim);
+
     // Full override storage must leave both the UI and stored values unchanged.
     for (auto &entry : st.displays) entry.mask = DISP_MARGIN;
     SettingsState extra{};
@@ -173,12 +284,19 @@ int main() {
                     r.top < s.rc_display_mode.bottom || r.bottom > s.rc_details.top))) return 1;
                 if (s.rc_poll_interval.bottom > s.rc_gen_card.bottom || s.rc_gen_card.bottom >= s.rc_display_card.top ||
                     s.rc_details.bottom >= s.logical_h || (device ? s.rc_alert.bottom >= s.rc_poll_interval.top :
-                    s.rc_auto_update.bottom >= s.rc_poll_interval.top || s.rc_details.bottom >= s.rows[0].top)) return 2;
+                    s.rc_auto_update.bottom >= s.rc_high_refresh.top ||
+                    s.rc_high_refresh.bottom >= s.rc_poll_interval.top ||
+                    s.rc_details.bottom >= s.rows[0].top)) return 2;
                 if (!device) {
+                    const auto &hr = s.rc_high_refresh;
+                    if (HitTestSettings(s, (hr.left + hr.right) / 2, (hr.top + hr.bottom) / 2) != SET_HIT_HIGH_REFRESH)
+                        return 20;
                     s.focused_hit = SET_HIT_AUTOSTART;
                     if (NextSettingsHit(s, false) != SET_HIT_AUTO_UPDATE) return 16;
+                    s.focused_hit = SET_HIT_AUTO_UPDATE;
+                    if (NextSettingsHit(s, false) != SET_HIT_HIGH_REFRESH) return 21;
                     s.focused_hit = SET_HIT_POLL_INTERVAL;
-                    if (NextSettingsHit(s, true) != SET_HIT_AUTO_UPDATE || NextSettingsHit(s, false) != SET_HIT_DISPLAY_MODE)
+                    if (NextSettingsHit(s, true) != SET_HIT_HIGH_REFRESH || NextSettingsHit(s, false) != SET_HIT_DISPLAY_MODE)
                         return 17;
                     s.focused_hit = SET_HIT_DISPLAY_MODE;
                     if (!mode && NextSettingsHit(s, false) != SET_HIT_LANGUAGE) return 18;
@@ -192,13 +310,17 @@ int main() {
                 if (s.query_mode >= 0 && (s.rc_poll_interval.bottom > s.rc_query_mode.top ||
                     s.rc_query_mode.bottom >= s.rc_display_card.top)) return 5;
                 if (mode && (s.rc_display_card.bottom >= s.rc_appearance.top ||
-                    s.rc_appearance.top >= s.rc_numbers.top || s.rc_transparency.bottom > s.rc_appearance.bottom)) return 6;
+                    s.rc_appearance.top >= (device ? s.rc_scale.top : s.rc_numbers.top) ||
+                    (device && s.rc_scale.bottom >= s.rc_numbers.top) ||
+                    s.rc_transparency.bottom > s.rc_appearance.bottom)) return 6;
                 if (mode) {
                     const float x = SliderRight(s);
                     const auto hit_row = [&](const D2D1_RECT_F &row) {
                         return HitTestSettings(s, x, (row.top + row.bottom) * .5f);
                     };
-                    if ((hit_row(s.rc_gap) == SET_HIT_GAP) != s.prefs.capsule_numbers ||
+                    if ((hit_row(s.rc_scale) == SET_HIT_SCALE) != (device != 0) ||
+                        (hit_row(s.rc_text_color) == SET_HIT_TEXT_COLOR) != (device != 0 && s.prefs.capsule_numbers) ||
+                        (hit_row(s.rc_gap) == SET_HIT_GAP) != s.prefs.capsule_numbers ||
                         (hit_row(s.rc_radius) == SET_HIT_RADIUS) != s.prefs.capsule_background ||
                         (hit_row(s.rc_transparency) == SET_HIT_TRANSPARENCY) != s.prefs.capsule_background)
                         return 19;
@@ -206,8 +328,16 @@ int main() {
                     const int next = NextSettingsHit(s, false);
                     if (next != (flags & 16 ? SET_HIT_CAPSULE_SLIDER : SET_HIT_MARGIN)) return 7;
                     s.focused_hit = next;
-                    if (NextSettingsHit(s, true) != SET_HIT_ANCHOR || NextSettingsHit(s, false) != SET_HIT_NUMBERS ||
+                    if (NextSettingsHit(s, true) != SET_HIT_ANCHOR ||
+                        NextSettingsHit(s, false) != (device ? SET_HIT_SCALE : SET_HIT_NUMBERS) ||
                         s.rc_anchor.bottom >= s.rc_slider.top || s.rc_slider.bottom > s.rc_numbers.top) return 8;
+                    if (device && s.prefs.capsule_numbers) {
+                        s.focused_hit = SET_HIT_BOLD;
+                        if (NextSettingsHit(s, false) != SET_HIT_TEXT_COLOR) return 22;
+                        s.focused_hit = SET_HIT_TEXT_COLOR;
+                        if (NextSettingsHit(s, false) != SET_HIT_GAP) return 23;
+                        if (s.rc_bold.bottom > s.rc_text_color.top || s.rc_text_color.bottom > s.rc_gap.top) return 24;
+                    }
                 }
                 if (!(flags & 16)) {
                     const float cy = (s.rc_slider.top + s.rc_slider.bottom) * .5f;
@@ -242,6 +372,26 @@ int main() {
                         ++checked;
                     }
                 }
+            }
+            if (device) {
+                LayoutSettings(s, 600);
+                s.drag_hit = SET_HIT_SCALE;
+                const float sl = OptionLeft(s, SET_HIT_SCALE), sr = SliderRight(s);
+                const float sy = (s.rc_scale.top + s.rc_scale.bottom) / 2;
+                const int steps = (kMaxCapsuleScale - kMinCapsuleScale) / kCapsuleScaleStep;
+                if (sr - sl < static_cast<float>(steps)) return 25;
+                for (int k = 0; k <= steps; ++k) {
+                    const int want = kMinCapsuleScale + k * kCapsuleScaleStep;
+                    const float x = roundf(sl + (sr - sl) * k / steps);
+                    if (HitTestSettings(s, x, sy) != SET_HIT_SCALE || OptionAt(s, x) != want) return 26;
+                }
+                NudgeOption(s, SET_HIT_SCALE, 1);
+                if (s.prefs.capsule_scale != kMinCapsuleScale + kCapsuleScaleStep) return 27;
+                NudgeOption(s, SET_HIT_SCALE, 0, VK_END);
+                if (s.prefs.capsule_scale != kMaxCapsuleScale) return 28;
+                NudgeOption(s, SET_HIT_SCALE, 0, VK_HOME);
+                if (s.prefs.capsule_scale != kMinCapsuleScale) return 29;
+                ++checked;
             }
             for (int anchor = ANCHOR_AUTO; anchor <= ANCHOR_LAST; ++anchor) {
                 s.prefs.capsule_anchor = static_cast<CapsuleAnchor>(anchor);

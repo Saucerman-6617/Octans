@@ -50,6 +50,8 @@ static constexpr UINT WM_APP_TASKBAR_PROBE_DONE    = WM_APP + 18;
 static constexpr UINT WM_APP_DIAG_READY            = WM_APP + 19;
 static constexpr UINT WM_APP_SETTINGS_CONTENT     = WM_APP + 20;
 static constexpr UINT WM_APP_DISMISS_FOR_PANEL    = WM_APP + 21;
+static constexpr UINT WM_APP_ANIM_TICK            = WM_APP + 23;
+static constexpr UINT WM_APP_ANIM_RATE_CHANGED    = WM_APP + 24;
 
 enum BatteryDisplayMode : uint8_t {
     DISPLAY_MODE_TRAY_ONLY    = 0, /* System tray only (default) */
@@ -333,10 +335,17 @@ constexpr int kMaxCapsuleGap = 12;
 constexpr int kMinCapsuleMargin = -10;
 constexpr int kDefaultCapsuleMargin = 4;
 constexpr int kMaxCapsuleMargin = 64;
+constexpr size_t kTaskbarDisplayCap = MAX_DEVICES * CCHDEVICENAME;
+constexpr int kMinCapsuleScale = 100;
+constexpr int kDefaultCapsuleScale = 100;
+constexpr int kMaxCapsuleScale = 300;
+constexpr int kCapsuleScaleStep = 5;
+constexpr uint32_t kTextColorAuto = 0u;
+constexpr uint32_t kTextColorFlag = 0x01000000u;
 
 struct DisplayPrefs {
     BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
-    wchar_t taskbar_display[CCHDEVICENAME] = {};
+    wchar_t taskbar_display[kTaskbarDisplayCap] = {};
     CapsuleAnchor capsule_anchor = ANCHOR_AUTO;
     int capsule_position = 1000000; // millionths of full taskbar travel
     bool capsule_numbers = true;
@@ -346,6 +355,8 @@ struct DisplayPrefs {
     int capsule_margin = kDefaultCapsuleMargin;
     int capsule_roundness = 100;
     int capsule_transparency = 0;
+    int capsule_scale = kDefaultCapsuleScale;
+    uint32_t capsule_text_color = kTextColorAuto;
     ThemeMode theme_mode = THEME_MODE_SYSTEM;
     bool nebula_white = false;
     int poll_interval_seconds = 15;
@@ -355,9 +366,16 @@ enum DisplayField : unsigned {
     DISP_MODE = 1, DISP_SCREEN = 2, DISP_POSITION = 4, DISP_NUMBERS = 8,
     DISP_BOLD = 16, DISP_BACKGROUND = 32, DISP_ROUNDNESS = 64, DISP_TRANSPARENCY = 128,
     DISP_THEME = 256, DISP_INK = 512, DISP_POLL = 1024, DISP_GAP = 2048,
-    DISP_MARGIN = 4096,
-    DISP_ALL = 1023 | DISP_GAP // Poll intervals and outer margins have their own INI sections.
+    DISP_MARGIN = 4096, DISP_SCALE = 8192, DISP_TEXT_COLOR = 16384,
+    DISP_ALL = 1023 | DISP_GAP // Poll intervals, margins, scale, and text color have their own INI sections.
 };
+
+bool DisplaySpecIsAll(const wchar_t *spec);
+bool DisplaySpecMatches(const wchar_t *spec, const wchar_t *display);
+int DisplaySpecCount(const wchar_t *spec);
+bool DisplaySpecToggle(wchar_t (&spec)[kTaskbarDisplayCap], const wchar_t *target,
+                       const wchar_t (*all_displays)[CCHDEVICENAME], int all_count);
+bool ParseHexColor(const wchar_t *text, uint32_t *out_rgb);
 
 struct DeviceDisplay {
     char id[64] = {};
@@ -403,6 +421,7 @@ struct UiState : DisplayPrefs {
     int custom_panel_y = 0;
 
     bool hide_sleeping_capsules = false;
+    bool high_refresh_anim = false;
     bool auto_taskbar = false;
     AutoTaskbarEntry auto_entries[MAX_DEVICES] = {};
     size_t auto_count = 0;
@@ -500,7 +519,7 @@ size_t CountActivePinnedDevices(const UiState &st);
 
 /* Shared controller actions called by panel & tray. */
 void ActionTriggerRefresh();
-void ActionTriggerFullScan(const char *taskbar_device = nullptr);
+void ActionTriggerFullScan(const char *taskbar_device = nullptr, const POINT *prefer_near = nullptr);
 void ActionTogglePinDevice(const char *device_id);
 bool AutoTaskbarEnabled(const char *id);
 void ActionToggleAutoTaskbar(const char *id);
@@ -520,6 +539,41 @@ void ActionSavePanelPosition(int x, int y);
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
 void ActionToggleSleepingCapsules();
+void ActionToggleHighRefreshAnim();
+
+UINT GetMonitorRefreshHz(HWND hwnd);
+double AnimationClockMs();
+void FadeAnimatedPopup(HWND hwnd, bool show);
+static constexpr UINT HighRefreshPeriodMs(UINT hz) {
+    if (hz <= 65u) return 15u;
+    UINT ms = (1000u + hz / 2u) / hz;
+    return ms < 3u ? 3u : (ms > 15u ? 15u : ms);
+}
+
+struct HighRefreshPacer {
+    HWND hwnd = nullptr;
+    UINT_PTR timer_id = 0;
+    HMONITOR monitor = nullptr;
+    HANDLE frame_event = nullptr;
+    LONG generation = 0;
+    WPARAM tick_wp = 0;
+    UINT mm_timer_id = 0;
+    UINT interval_ms = 0;
+    volatile LONG pending = 0;
+    bool active = false;
+    bool use_mm = false;
+    bool period_active = false;
+
+    // Only the UI thread starts/stops timers. The callback only touches stable
+    // routing fields and the atomic pending token until synchronous cancellation.
+    bool Start(HWND w, UINT_PTR tid, UINT fallback_ms, bool precise_fallback = false, WPARAM wp = 0);
+    void Stop();
+    bool Acknowledge(LPARAM token);
+    bool IsFallback() const { return active && !use_mm; }
+    bool ChangedMonitor() const {
+        return active && monitor && monitor != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    }
+};
 int DeviceQueryMode(const char *id);
 bool SetDeviceQueryMode(const char *id, int mode);
 void ActionSetPollIntervalSeconds(int seconds, const char *id);

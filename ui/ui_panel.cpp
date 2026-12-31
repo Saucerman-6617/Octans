@@ -81,7 +81,7 @@ struct PanelContext {
     bool exiting_layered = false;
     bool animating = false;
     bool anim_fast_mode = false;
-    bool timer_period_active = false;
+    HighRefreshPacer anim_pacer;
     float panel_t = 0.0f; /* 0..1: 0=hidden, 1=open */
     float exit_u = 0.0f;  /* 0..1: monotonic shrink-to-tray progress */
     LARGE_INTEGER qpc_freq = {};
@@ -188,43 +188,24 @@ static UINT GetFrameIntervalMs() {
     return 15; /* ~60Hz */
 }
 
-static void StartAnimTimer(bool fast = true) {
-    if (!g_panel.hwnd) return;
-    if (!g_panel.animating) {
-        g_panel.animating = true;
-        g_panel.anim_fast_mode = fast;
-        if (g_panel.qpc_freq.QuadPart == 0) {
-            QueryPerformanceFrequency(&g_panel.qpc_freq);
-        }
-        QueryPerformanceCounter(&g_panel.last_qpc);
-        if (fast && !g_panel.timer_period_active) {
-            timeBeginPeriod(1);
-            g_panel.timer_period_active = true;
-        }
-        SetTimer(g_panel.hwnd, TIMER_ANIM, fast ? GetFrameIntervalMs() : 32u, nullptr);
-    } else if (fast != g_panel.anim_fast_mode) {
-        g_panel.anim_fast_mode = fast;
-        if (fast && !g_panel.timer_period_active) {
-            timeBeginPeriod(1);
-            g_panel.timer_period_active = true;
-        } else if (!fast && g_panel.timer_period_active) {
-            timeEndPeriod(1);
-            g_panel.timer_period_active = false;
-        }
-        SetTimer(g_panel.hwnd, TIMER_ANIM, fast ? GetFrameIntervalMs() : 32u, nullptr);
+static void StartAnimTimer(bool fast = true, bool recheck = false) {
+    if (!g_panel.hwnd || !IsWindowVisible(g_panel.hwnd) || g_panel.shared_exit_clock) return;
+    if (g_panel.qpc_freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&g_panel.qpc_freq);
     }
+    if (!g_panel.animating) {
+        QueryPerformanceCounter(&g_panel.last_qpc);
+    }
+    if (!recheck && g_panel.animating && fast == g_panel.anim_fast_mode) return;
+    const UINT fallback_ms = !fast ? 32u : GetState().high_refresh_anim ? 15u : GetFrameIntervalMs();
+    g_panel.animating = g_panel.anim_pacer.Start(g_panel.hwnd, TIMER_ANIM, fallback_ms, fast);
+    g_panel.anim_fast_mode = g_panel.animating && fast;
 }
 
 static void StopAnimTimer() {
-    if (g_panel.hwnd && g_panel.animating) {
-        KillTimer(g_panel.hwnd, TIMER_ANIM);
-        g_panel.animating = false;
-        g_panel.anim_fast_mode = false;
-    }
-    if (g_panel.timer_period_active) {
-        timeEndPeriod(1);
-        g_panel.timer_period_active = false;
-    }
+    g_panel.anim_pacer.Stop();
+    g_panel.animating = false;
+    g_panel.anim_fast_mode = false;
 }
 
 static void ReleaseBackbuffer() {
@@ -1975,8 +1956,24 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             break;
 
+        case WM_SHOWWINDOW:
+        case WM_NCDESTROY:
+            if (!wp) StopAnimTimer();
+            break;
+        case WM_WINDOWPOSCHANGED:
+        case WM_DISPLAYCHANGE:
+        case WM_APP_ANIM_RATE_CHANGED:
+            if (g_panel.animating && (msg != WM_WINDOWPOSCHANGED || g_panel.anim_pacer.ChangedMonitor()))
+                StartAnimTimer(g_panel.anim_fast_mode, true);
+            break;
+        case WM_APP_ANIM_TICK:
+            if (g_panel.anim_pacer.Acknowledge(lp)) {
+                StepAnimations();
+            }
+            return 0;
+
         case WM_TIMER:
-            if (wp == TIMER_ANIM) {
+            if (wp == TIMER_ANIM && g_panel.anim_pacer.IsFallback()) {
                 StepAnimations();
                 return 0;
             }
@@ -2235,6 +2232,9 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             } else if (g_panel.has_anchor && g_panel.dock_t >= 1.f) {
                 ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
                 ApplyWindowBoundsForAnim();
+            }
+            if (g_panel.animating) {
+                StartAnimTimer(g_panel.anim_fast_mode, true);
             }
             RenderPanel();
             return 0;
@@ -2545,9 +2545,11 @@ static void DockPanelAfterScan() {
     RECT start = {}, icon = {};
     if (!GetWindowRect(g_panel.hwnd, &start)) return;
     POINT anchor = {};
+    POINT anchor_pt = { g_panel.anchor_x, g_panel.anchor_y };
+    const POINT *prefer = g_panel.has_anchor ? &anchor_pt : nullptr;
     if (g_panel.tray_uid && TrayGetIconRectForUid(g_panel.tray_uid, &icon)) {
         anchor = { (icon.left + icon.right) / 2, icon.top };
-    } else if (!g_panel.from_taskbar || !TaskbarGetAnchorPoint(&anchor, g_panel.taskbar_device)) {
+    } else if (!g_panel.from_taskbar || !TaskbarGetAnchorPoint(&anchor, g_panel.taskbar_device, prefer)) {
         anchor = ResolvePanelTaskbarAnchor();
     }
     ActionResetPanelPosition();

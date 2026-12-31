@@ -885,9 +885,16 @@ HICON RenderCapsuleIcon(const char *id, int px, bool dark, CapsuleInk &ink) {
         if (id[0] && strcmp(st.devices[i].id, id) == 0) { dev = &st.devices[i]; break; }
     }
     if (id[0] && !dev) return nullptr;
-    const int samples = px <= 42 ? 3 : px <= 64 ? 2 : 1;
-    return RenderTrayIcon(dev, dev ? GetEffectiveDeviceStyle(st, id) : st.tray_style,
-                          dev ? GetEffectiveDeviceScale(st, id) : st.tray_scale, px * samples, dark, samples, &ink);
+    const int render_px = px < 16 ? 16 : (px > 128 ? 128 : px);
+    const int samples = render_px <= 42 ? 3 : render_px <= 64 ? 2 : 1;
+    HICON icon = RenderTrayIcon(dev, dev ? GetEffectiveDeviceStyle(st, id) : st.tray_style,
+                                dev ? GetEffectiveDeviceScale(st, id) : st.tray_scale,
+                                render_px * samples, dark, samples, &ink);
+    if (icon && px > 0 && px != render_px) {
+        ink.left = (ink.left * px) / render_px;
+        ink.right = (ink.right * px + render_px - 1) / render_px;
+    }
+    return icon;
 }
 
 static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line, size_t cap, bool prefix_newline) {

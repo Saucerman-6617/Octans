@@ -247,7 +247,8 @@ struct TaskbarWidget {
     bool cross_gap = false;
     bool following_start = false;
     bool settling = false;
-    ULONGLONG motion_start = 0;
+    double motion_start = 0;
+    HighRefreshPacer motion_pacer;
     int moving_opacity = 255;
     RECT bar_rect = {};
     RECT monitor_rect = {};
@@ -1217,6 +1218,24 @@ static int GapFor(const TaskbarWidget &w, const BatteryCapsule &item) {
     return OptionFor(w, item, DISP_GAP, item.prefs.capsule_gap);
 }
 
+static int ScaleFor(const TaskbarWidget &w, const BatteryCapsule &item) {
+    const int s = OptionFor(w, item, DISP_SCALE, item.prefs.capsule_scale);
+    return std::clamp(s, kMinCapsuleScale, kMaxCapsuleScale);
+}
+
+static uint32_t TextColorFor(const TaskbarWidget &w, const BatteryCapsule &item) {
+    return static_cast<uint32_t>(OptionFor(w, item, DISP_TEXT_COLOR,
+                                           static_cast<int>(item.prefs.capsule_text_color)));
+}
+
+// #301: scale the whole Pulsar stack inside the existing 30 x 26 DIP cell.
+// An external label has its own spacing contract and keeps the 17 DIP slot.
+static constexpr float PulsarSize(float scale) {
+    return 17.f + (scale - kDefaultTrayScale) * 7.f;
+}
+static_assert(PulsarSize(kDefaultTrayScale) == 17 && PulsarSize(0) > 0 &&
+              PulsarSize(1.38f) > 23 && PulsarSize(kMaxTrayScale) == 24);
+
 // Only the horizontal text box has extra side bearings to tighten.
 static constexpr int GapOffset(bool vertical, int gap) {
     return (vertical && gap < 0 ? 0 : gap) - kDefaultCapsuleGap;
@@ -1232,6 +1251,84 @@ static_assert(CapsuleLength(true, false, kDefaultCapsuleGap) == 68 &&
               CapsuleLength(true, true, kMinCapsuleGap) == CapsuleLength(true, true, 0) &&
               CapsuleLength(false, false, kMaxCapsuleGap) == 30 &&
               CapsuleLength(true, false, kMaxCapsuleGap) - CapsuleLength(true, false, 0) == kMaxCapsuleGap);
+
+struct CapsuleMetrics {
+    float length;
+    float cross;
+    float icon;
+    float font;
+    float text_box;
+};
+
+static constexpr float RoundDip(float v) {
+    return static_cast<float>(static_cast<int>(v + 0.5f));
+}
+
+static constexpr float CeilDip(float v) {
+    int i = static_cast<int>(v);
+    return v > static_cast<float>(i) ? static_cast<float>(i + 1) : static_cast<float>(i);
+}
+
+// #272: per-device taskbar capsule scale [100%..300%], clamped cleanly to the
+// taskbar thickness while preserving exact v2.1.35 metrics at 100%.
+static constexpr CapsuleMetrics ComputeCapsuleMetrics(
+    bool digits, bool vertical, int gap, int scale_pct,
+    float pulsar_scale, bool is_pulsar, float thickness_dip) {
+    const int sp = scale_pct < kMinCapsuleScale ? kMinCapsuleScale
+                 : (scale_pct > kMaxCapsuleScale ? kMaxCapsuleScale : scale_pct);
+    const float f = static_cast<float>(sp) / 100.f;
+    const float base_icon = (!digits && is_pulsar) ? PulsarSize(pulsar_scale) : 17.f;
+    if (vertical) {
+        const float max_cross = std::max(30.f, thickness_dip - 6.f);
+        const float base_cross = digits ? 54.f : 36.f;
+        const float cross = sp == kDefaultCapsuleScale
+            ? std::min(base_cross, max_cross)
+            : std::min(base_cross * f, max_cross);
+        const float icon = sp == kDefaultCapsuleScale
+            ? base_icon
+            : std::min(base_icon * f, std::max(17.f, cross - 6.f));
+        const float font = sp == kDefaultCapsuleScale
+            ? 12.f
+            : std::min(12.f * f, std::max(12.f, (cross - 4.f) * 0.34f));
+        const float text_h = sp == kDefaultCapsuleScale ? 18.f : CeilDip(18.f * (font / 12.f));
+        const float length = digits
+            ? (sp == kDefaultCapsuleScale ? 39.f : RoundDip(3.f + icon + text_h + 1.f)) + static_cast<float>(GapOffset(true, gap))
+            : (sp == kDefaultCapsuleScale ? 30.f : std::max(30.f, RoundDip(icon + 10.f)));
+        return { length, cross, icon, font, 39.f };
+    }
+    const float max_cross = std::max(26.f, thickness_dip - 2.f);
+    const float cross = sp == kDefaultCapsuleScale ? 26.f : std::min(26.f * f, max_cross);
+    const float icon = sp == kDefaultCapsuleScale
+        ? base_icon
+        : std::min(base_icon * f, std::max(17.f, cross - 2.f));
+    const float font = sp == kDefaultCapsuleScale
+        ? 12.f
+        : std::min(12.f * f, std::max(12.f, cross * 0.82f));
+    const float text_box = sp == kDefaultCapsuleScale ? 39.f : CeilDip(39.f * (font / 12.f));
+    const float pad_t = (f - 1.f) * 0.5f;
+    const float pad_clamped = pad_t < 0.f ? 0.f : (pad_t > 1.f ? 1.f : pad_t);
+    const float icon_only_pad = 13.f + (8.f - 13.f) * pad_clamped;
+    const float length = digits
+        ? (sp == kDefaultCapsuleScale ? 68.f : RoundDip(6.f + icon + 2.f + text_box + 4.f)) + static_cast<float>(GapOffset(false, gap))
+        : (sp == kDefaultCapsuleScale ? 30.f : std::max(30.f, RoundDip(icon + icon_only_pad)));
+    return { length, cross, icon, font, text_box };
+}
+
+static constexpr bool CheckCapsuleMetrics() {
+    constexpr auto m100 = ComputeCapsuleMetrics(true, false, kDefaultCapsuleGap, 100, kDefaultTrayScale, false, 48.f);
+    constexpr auto m100i = ComputeCapsuleMetrics(false, false, kDefaultCapsuleGap, 100, kDefaultTrayScale, false, 48.f);
+    constexpr auto m200 = ComputeCapsuleMetrics(true, false, kDefaultCapsuleGap, 200, kDefaultTrayScale, false, 48.f);
+    constexpr auto m300 = ComputeCapsuleMetrics(true, false, kDefaultCapsuleGap, 300, kDefaultTrayScale, false, 48.f);
+    constexpr auto m300s = ComputeCapsuleMetrics(true, false, kDefaultCapsuleGap, 300, kDefaultTrayScale, false, 40.f);
+    constexpr auto mv100 = ComputeCapsuleMetrics(true, true, kDefaultCapsuleGap, 100, kDefaultTrayScale, false, 64.f);
+    return m100.length == 68.f && m100.cross == 26.f && m100.icon == 17.f && m100.font == 12.f && m100.text_box == 39.f &&
+           m100i.length == 30.f && m100i.cross == 26.f &&
+           m200.cross == 46.f && m200.icon == 34.f && m200.font == 24.f && m200.length > m100.length &&
+           m300.cross == 46.f && m300.icon == 44.f && m300.font == 36.f && m300.length > m200.length &&
+           m300s.cross == 38.f && m300s.icon == 36.f && m300s.font <= 32.f &&
+           mv100.length == 39.f && mv100.cross == 54.f;
+}
+static_assert(CheckCapsuleMetrics());
 
 static int PositionFor(const TaskbarWidget &w, const BatteryCapsule &item) {
     if (w.preview_position >= 0 && PreviewMatches(w, item)) return w.preview_position;
@@ -1278,7 +1375,7 @@ static TaskbarGaps FreeSpace(const TaskbarWidget &w) {
 }
 
 static void EndMotion(TaskbarWidget &w) {
-    if (w.motion_start && w.window) KillTimer(w.window, kTimerPlacement);
+    w.motion_pacer.Stop();
     if (w.following_start && w.window) KillTimer(w.window, kTimerStart);
     if (w.moving_opacity != 255) w.dirty = true;
     w.motion_start = 0;
@@ -1297,7 +1394,7 @@ static void StopSettling(TaskbarWidget &w) {
 // A switch across occupied pixels fades out at the old anchor, then in at the new one.
 // A short move within one empty interval can safely slide without crossing an app.
 static RECT PlacementFrame(TaskbarWidget &w) {
-    const float t = std::min(1.f, static_cast<float>(GetTickCount64() - w.motion_start) /
+    const float t = std::min(1.f, static_cast<float>(AnimationClockMs() - w.motion_start) /
                              (w.following_start ? 230.f : 140.f));
     const float eased = w.following_start ? t * t / (t * t + .20f * (1.f - t) * (1.f - t))
                                           : t * t * (3.f - 2.f * t);
@@ -1324,13 +1421,19 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
     RECT bounds = {};
     auto gaps = FreeSpace(w);
     const Span bar = AlongTaskbar(w.bar_rect, vertical);
+    const float thickness_dip = static_cast<float>(thickness) * 96.f / static_cast<float>(dpi);
     LONG lengths[MAX_DEVICES] = {};
+    LONG crosses[MAX_DEVICES] = {};
     RECT cells[MAX_DEVICES] = {};
     LONG shifts[MAX_DEVICES] = {};
     bool placed[MAX_DEVICES] = {};
     for (size_t i = 0; i < w.count; ++i) {
         const bool digits = !w.items[i].is_logo && w.items[i].prefs.capsule_numbers;
-        lengths[i] = MulDiv(CapsuleLength(digits, vertical, GapFor(w, w.items[i])), dpi, 96);
+        const bool is_pulsar = !w.items[i].is_logo && w.items[i].style == TRAY_STYLE_PULSAR;
+        const auto cm = ComputeCapsuleMetrics(digits, vertical, GapFor(w, w.items[i]),
+            ScaleFor(w, w.items[i]), w.items[i].scale, is_pulsar, thickness_dip);
+        lengths[i] = lroundf(cm.length * static_cast<float>(dpi) / 96.f);
+        crosses[i] = lroundf(cm.cross * static_cast<float>(dpi) / 96.f);
     }
     const auto available = gaps;
     const char *moving_id = w.preview_position >= 0 ? w.preview_id : w.moving_id;
@@ -1381,9 +1484,7 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
                 size_t j = group[k];
                 placed[j] = true;
                 shifts[j] = shift;
-                const auto &item = w.items[j];
-                LONG cross = vertical ? std::min<LONG>(MulDiv(item.is_logo || !item.prefs.capsule_numbers ? 36 : 54, dpi, 96),
-                                                        thickness - MulDiv(6, dpi, 96)) : MulDiv(26, dpi, 96);
+                const LONG cross = crosses[j];
                 LONG a = (vertical ? w.bar_rect.left : w.bar_rect.top) + (thickness - cross) / 2;
                 cells[j] = vertical ? RECT{a,start,a+cross,start+lengths[j]}
                                     : RECT{start,a,start+lengths[j],a+cross};
@@ -1407,7 +1508,9 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
             if (EqualRect(&item.to, &item.from) && item.shift_from == item.shift_to) continue;
             moved = true;
             const Span a = AlongTaskbar(item.from, vertical), b = AlongTaskbar(item.to, vertical);
-            if (IsRectEmpty(&item.from) || IsRectEmpty(&item.to) || a.end-a.first != b.end-b.first) safe = false;
+            if (IsRectEmpty(&item.from) || IsRectEmpty(&item.to) ||
+                item.from.right - item.from.left != item.to.right - item.to.left ||
+                item.from.bottom - item.from.top != item.to.bottom - item.to.top) safe = false;
             bool same_gap = false;
             const auto &free = available;
             for (size_t j = 0; j < free.count; ++j) {
@@ -1420,8 +1523,8 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
                     (AlongTaskbar(cells[j], vertical).first < b.first)) w.cross_gap = true;
             }
         }
-        if (safe && moved && SetTimer(w.window, kTimerPlacement, 15, nullptr)) {
-            w.motion_start = GetTickCount64();
+        if (safe && moved && w.motion_pacer.Start(w.window, kTimerPlacement, 15u)) {
+            w.motion_start = AnimationClockMs();
             HideCapsuleTooltip(w);
             return PlacementFrame(w);
         }
@@ -1459,22 +1562,20 @@ static bool ContentDark(const TaskbarWidget &w, const BatteryCapsule &item) {
     return Transparency(w, item) >= 50 ? w.ink_dark : CapsuleDark(w, item);
 }
 
-// A negative gap consumes the unused space in the 39 DIP label box. Keep
+// A negative gap consumes the unused space in the label box. Keep
 // the visible pair centered without changing the hit area as the battery drains.
-static constexpr float CompactMargin(float width, float icon, float text, int gap) {
-    const float space = std::max(1.f, (39.f - text) * .5f + gap);
-    return (width - icon - space - text) * .5f;
+static constexpr float CompactMargin(float width, float icon, float text, int gap, float text_box = 39.f) {
+    const float space = std::max(1.f, (text_box - text) * .5f + gap);
+    return std::max(2.f, (width - icon - space - text) * .5f);
 }
 static_assert(CompactMargin(60, 17, 30, -6) == 6.f &&
               CompactMargin(60, 17, 23, -6) == 9.f);
 
-// #301: scale the whole Pulsar stack inside the existing 30 x 26 DIP cell.
-// An external label has its own spacing contract and keeps the 17 DIP slot.
-static constexpr float PulsarSize(float scale) {
-    return 17.f + (scale - kDefaultTrayScale) * 7.f;
+// Round the visible edge inward. Rounding to nearest could lose half a
+// physical pixel from the promised 1 DIP clearance at a tight negative gap.
+static int CompactIconLeft(float margin, float to_dip, int left) {
+    return static_cast<int>(floorf(margin / to_dip)) - left;
 }
-static_assert(PulsarSize(kDefaultTrayScale) == 17 && PulsarSize(0) > 0 &&
-              PulsarSize(1.38f) > 23 && PulsarSize(kMaxTrayScale) == 24);
 
 static void CloseInkWindow(TaskbarWidget &w) {
     if (w.ink_window) DestroyWindow(w.ink_window);
@@ -1577,6 +1678,10 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &hit, int base_px,
         SUCCEEDED(target->BindDC(dc, &surface)) &&
         SUCCEEDED(target->CreateSolidColorBrush(HexColor(0xFFFFFF), brush.Put()))) {
         const float to_dip = 96.0f / static_cast<float>(dpi);
+        const LONG thickness_px = vertical
+            ? (widget.bar_rect.right - widget.bar_rect.left)
+            : (widget.bar_rect.bottom - widget.bar_rect.top);
+        const float thickness_dip = static_cast<float>(thickness_px) * to_dip;
         int icon_left[MAX_DEVICES] = {};
         int sizes[MAX_DEVICES] = {};
         target->BeginDraw();
@@ -1588,8 +1693,14 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &hit, int base_px,
             bool hovered = (static_cast<int>(i) == widget.hover_index);
             if (IsRectEmpty(&item.cell)) continue;
             const bool ink_dark = ContentDark(widget, item);
-            const int icon_px = !item.is_logo && !item.prefs.capsule_numbers &&
-                item.style == TRAY_STYLE_PULSAR ? lroundf(PulsarSize(item.scale) / to_dip) : base_px;
+            const bool digits = !item.is_logo && item.prefs.capsule_numbers;
+            const bool is_pulsar = !item.is_logo && item.style == TRAY_STYLE_PULSAR;
+            const int cap_scale = ScaleFor(widget, item);
+            const int gap = GapFor(widget, item);
+            const auto cm = ComputeCapsuleMetrics(digits, vertical, gap, cap_scale,
+                                                  item.scale, is_pulsar, thickness_dip);
+            const int icon_px = (cap_scale == kDefaultCapsuleScale && (!is_pulsar || digits))
+                ? base_px : lroundf(cm.icon / to_dip);
             sizes[i] = icon_px;
             if (item.rendered_px != icon_px || item.rendered_dark != ink_dark) {
                 HICON sharp = RenderCapsuleIcon(item.device_id, icon_px, ink_dark, item.ink);
@@ -1627,31 +1738,44 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &hit, int base_px,
                         brush.Get(), 1.0f);
                 }
             }
-            if (!item.is_logo && item.prefs.capsule_numbers) {
+            if (digits) {
                 wchar_t value[12] = L"--";
                 if (item.percent >= 0) _snwprintf(value, ARRAYSIZE(value) - 1, L"%d%%", item.percent);
-                brush->SetColor(palette.text_primary);
-                const int gap = GapFor(widget, item);
+                const uint32_t text_color = TextColorFor(widget, item);
+                brush->SetColor((text_color & kTextColorFlag)
+                    ? HexColor(text_color & 0x00FFFFFFu, 1.f)
+                    : palette.text_primary);
                 const int offset = GapOffset(vertical, gap);
                 icon_left[i] = MulDiv(6, dpi, 96);
+                ComPtr<IDWriteTextFormat> scaled_fmt;
                 auto *format = item.prefs.capsule_bold ? widget.bold.Get() : widget.text.Get();
+                if (fabsf(cm.font - 12.f) > 0.05f && widget.dwrite) {
+                    if (CreateOctansTextFormat(widget.dwrite.Get(),
+                            item.prefs.capsule_bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_REGULAR,
+                            cm.font, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_FONT_STRETCH_NORMAL, false, scaled_fmt) &&
+                        scaled_fmt) {
+                        format = scaled_fmt.Get();
+                    }
+                }
                 const UINT32 length = static_cast<UINT32>(wcslen(value));
                 if (!vertical && gap < 0 && item.icon) {
                     ComPtr<IDWriteTextLayout> layout;
                     DWRITE_OVERHANG_METRICS ink = {};
-                    if (SUCCEEDED(widget.dwrite->CreateTextLayout(value, length, format, 39.f, height, layout.Put())) &&
+                    if (SUCCEEDED(widget.dwrite->CreateTextLayout(value, length, format, cm.text_box, height, layout.Put())) &&
                         SUCCEEDED(layout->GetOverhangMetrics(&ink))) {
                         const auto edges = item.rendered_px == icon_px ? item.ink : CapsuleInk{0, icon_px};
-                        const float label = 39.f + ink.left + ink.right;
-                        const float margin = CompactMargin(width, (edges.right - edges.left) * to_dip, label, gap);
-                        icon_left[i] = lroundf(margin / to_dip) - edges.left;
-                        target->DrawTextLayout(MakePt(x + width - margin - 39.f - ink.right, y),
+                        const float label = cm.text_box + ink.left + ink.right;
+                        const float margin = CompactMargin(width, (edges.right - edges.left) * to_dip, label, gap, cm.text_box);
+                        icon_left[i] = CompactIconLeft(margin, to_dip, edges.left);
+                        target->DrawTextLayout(MakePt(x + width - margin - cm.text_box - ink.right, y),
                                                layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                         continue;
                     }
                 }
-                D2D1_RECT_F text_bounds = vertical ? MakeRect(x, y + 20 + offset, x + width, y + height - 1)
-                    : MakeRect(x + (item.icon ? 25.0f + offset : 0.0f), y, x + width - 4, y + height);
+                const float icon_dip = static_cast<float>(icon_px) * to_dip;
+                D2D1_RECT_F text_bounds = vertical
+                    ? MakeRect(x, y + 3.0f + icon_dip + offset, x + width, y + height - 1.0f)
+                    : MakeRect(x + (item.icon ? 6.0f + icon_dip + 2.0f + offset : 0.0f), y, x + width - 4.0f, y + height);
                 target->DrawText(value, length, format, text_bounds, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
@@ -2247,7 +2371,7 @@ static bool TryFollowStart(TaskbarWidget &w, LONG old, const RECT &button) {
         }
         w.cross_gap = false;
         w.following_start = true;
-        w.motion_start = GetTickCount64();
+        w.motion_start = AnimationClockMs();
         return true;
     }
     return false;
@@ -2280,8 +2404,19 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
     if (!self) return DefWindowProcW(window, msg, wp, lp);
     auto &widget = *self;
     switch (msg) {
+        case WM_SHOWWINDOW:
+            if (!wp) EndMotion(widget);
+            break;
         case kStartMoved:
             FollowStart(widget, reinterpret_cast<HWND>(lp));
+            return 0;
+        case WM_APP_ANIM_TICK:
+            if (widget.motion_pacer.Acknowledge(lp) && widget.motion_start) {
+                const bool translate = widget.following_start && !widget.dirty;
+                widget.bounds = PlacementFrame(widget);
+                if (!translate || !MoveWidget(widget, widget.bounds))
+                    RedrawWidgetNow(widget);
+            }
             return 0;
         case WM_TIMER:
             if (wp == kTimerStart) {
@@ -2289,8 +2424,8 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 if (widget.following_start) {
                     HideCapsuleTooltip(widget);
                     if (widget.hover_index >= 0) SetTimer(window, kTimerTooltip, 260, nullptr);
-                    widget.motion_start = GetTickCount64();
-                    if (!SetTimer(window, kTimerPlacement, 15, nullptr)) {
+                    widget.motion_start = AnimationClockMs();
+                    if (!widget.motion_pacer.Start(window, kTimerPlacement, 15u)) {
                         EndMotion(widget);
                         RefreshWidget(widget, true);
                     }
@@ -2307,7 +2442,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 }
                 return 0;
             }
-            if (wp == kTimerPlacement) {
+            if (wp == kTimerPlacement && widget.motion_pacer.IsFallback()) {
                 if (widget.motion_start) {
                     const bool translate = widget.following_start && !widget.dirty;
                     widget.bounds = PlacementFrame(widget);
@@ -2488,30 +2623,42 @@ void OnTaskbarRefreshTimer() {
 // width because committing it gives all capsules the same position preference.
 static TaskbarTravel TravelFor(const char *id, int pos, int wanted, int *result) {
     const auto target_prefs = DisplayFor(id);
-    for (auto *w : widgets) {
-        if (!w || !w->window || !w->has_layout || !w->cached_space_valid || w->suspended_layout ||
-            w->cached_space_bar != w->tracked_bar || !IsWindow(w->tracked_bar)) continue;
-        if (target_prefs.taskbar_display[0] &&
-            _wcsicmp(w->display, target_prefs.taskbar_display) != 0) continue;
-        // Explorer may reuse a taskbar HWND on another monitor before the next refresh.
-        MONITORINFOEXW current = {};
-        current.cbSize = sizeof(current);
-        if (!GetMonitorInfoW(MonitorFromWindow(w->tracked_bar, MONITOR_DEFAULTTONULL),
-                             reinterpret_cast<MONITORINFO *>(&current)) ||
-            _wcsicmp(current.szDevice, w->display) || !EqualRect(&current.rcMonitor, &w->monitor_rect)) continue;
-        auto gaps = FreeSpace(*w);
-        LONG extent = 0;
-        for (size_t i = 0; i < w->count; ++i) {
-            const auto &item = w->items[i];
-            if (IsRectEmpty(&item.cell)) continue;
-            auto cell = AlongTaskbar(item.cell, w->vertical);
-            if (id && *id && strcmp(id, item.device_id)) Reserve(gaps, cell);
-            else extent += cell.end - cell.first + (extent ? w->gap : 0);
+    wchar_t preferred_display[CCHDEVICENAME] = {};
+    if (HWND sh = GetState().active_settings_hwnd) {
+        MONITORINFOEXW sm = {};
+        sm.cbSize = sizeof(sm);
+        if (GetMonitorInfoW(MonitorFromWindow(sh, MONITOR_DEFAULTTONEAREST), reinterpret_cast<MONITORINFO *>(&sm))) {
+            wcsncpy(preferred_display, sm.szDevice, CCHDEVICENAME - 1);
         }
-        auto best = LargestGap(gaps);
-        if (!extent || best.end - best.first < extent + 2 * w->gap) continue;
-        TravelMap map = {AlongTaskbar(w->bar_rect, w->vertical), best, extent, w->gap, gaps};
-        return map.lookup(pos, wanted, result);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 0 && !preferred_display[0]) continue;
+        for (auto *w : widgets) {
+            if (!w || !w->window || !w->has_layout || !w->cached_space_valid || w->suspended_layout ||
+                w->cached_space_bar != w->tracked_bar || !IsWindow(w->tracked_bar)) continue;
+            if (pass == 0 && _wcsicmp(w->display, preferred_display) != 0) continue;
+            if (target_prefs.taskbar_display[0] &&
+                !DisplaySpecMatches(target_prefs.taskbar_display, w->display)) continue;
+            // Explorer may reuse a taskbar HWND on another monitor before the next refresh.
+            MONITORINFOEXW current = {};
+            current.cbSize = sizeof(current);
+            if (!GetMonitorInfoW(MonitorFromWindow(w->tracked_bar, MONITOR_DEFAULTTONULL),
+                                 reinterpret_cast<MONITORINFO *>(&current)) ||
+                _wcsicmp(current.szDevice, w->display) || !EqualRect(&current.rcMonitor, &w->monitor_rect)) continue;
+            auto gaps = FreeSpace(*w);
+            LONG extent = 0;
+            for (size_t i = 0; i < w->count; ++i) {
+                const auto &item = w->items[i];
+                if (IsRectEmpty(&item.cell)) continue;
+                auto cell = AlongTaskbar(item.cell, w->vertical);
+                if (id && *id && strcmp(id, item.device_id)) Reserve(gaps, cell);
+                else extent += cell.end - cell.first + (extent ? w->gap : 0);
+            }
+            auto best = LargestGap(gaps);
+            if (!extent || best.end - best.first < extent + 2 * w->gap) continue;
+            TravelMap map = {AlongTaskbar(w->bar_rect, w->vertical), best, extent, w->gap, gaps};
+            return map.lookup(pos, wanted, result);
+        }
     }
     return {};
 }
@@ -2548,7 +2695,7 @@ void PreviewTaskbarOption(int value, const char *id, unsigned field) {
         w->preview_value = value;
         if (field != DISP_MARGIN) w->dirty = true;
         else if (w->motion_start) EndMotion(*w);
-        if (field == DISP_GAP || field == DISP_MARGIN) {
+        if (field == DISP_GAP || field == DISP_MARGIN || field == DISP_SCALE) {
             if (w->cached_space_valid) RefreshWidget(*w, true);
         } else if (w->has_layout) RedrawWidgetNow(*w);
     }
@@ -2640,6 +2787,8 @@ void OnTaskbarProbeDone() {
 }
 
 static void ShutdownWidget(TaskbarWidget &widget) {
+    EndMotion(widget);
+    StopSettling(widget);
     widget.moving_id[0] = widget.preview_id[0] = 0;
     SetHostRefreshTimer(widget, false);
     StopProbeWorker(widget);
@@ -2715,18 +2864,27 @@ static bool WidgetAnchor(TaskbarWidget &widget, POINT *out_pt) {
     return true;
 }
 
-bool TaskbarGetAnchorPoint(POINT *out_pt, const char *device_id) {
+bool TaskbarGetAnchorPoint(POINT *out_pt, const char *device_id, const POINT *prefer_near) {
+    if (!out_pt) return false;
     if (device_id && *device_id) {
-        for (auto *w : widgets) {
-            if (!w || !w->available || !w->has_layout) continue;
-            for (size_t i = 0; i < w->visible; ++i) {
-                const auto &item = w->items[i];
-                if (strcmp(item.device_id, device_id) || IsRectEmpty(&item.cell)) continue;
-                *out_pt = { (item.cell.left + item.cell.right) / 2 + item.ink_shift,
-                            (item.cell.top + item.cell.bottom) / 2 };
-                return true;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 0 && !prefer_near) continue;
+            for (auto *w : widgets) {
+                if (!w || !w->available || !w->has_layout) continue;
+                if (pass == 0 && !PtInRect(&w->monitor_rect, *prefer_near)) continue;
+                for (size_t i = 0; i < w->visible; ++i) {
+                    const auto &item = w->items[i];
+                    if (strcmp(item.device_id, device_id) || IsRectEmpty(&item.cell)) continue;
+                    *out_pt = { (item.cell.left + item.cell.right) / 2 + item.ink_shift,
+                                (item.cell.top + item.cell.bottom) / 2 };
+                    return true;
+                }
             }
         }
+    }
+    if (prefer_near) {
+        for (auto *w : widgets)
+            if (w && PtInRect(&w->monitor_rect, *prefer_near) && WidgetAnchor(*w, out_pt)) return true;
     }
     for (auto *w : widgets) if (w && WidgetAnchor(*w, out_pt)) return true;
     return false;
@@ -2825,10 +2983,11 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             old.capsule_transparency != p.capsule_transparency || old.theme_mode != p.theme_mode ||
             old.capsule_background != p.capsule_background || old.capsule_bold != p.capsule_bold ||
             old.capsule_roundness != p.capsule_roundness || old.capsule_anchor != p.capsule_anchor ||
-            old.capsule_position != p.capsule_position) {
+            old.capsule_position != p.capsule_position || old.capsule_scale != p.capsule_scale) {
             changed = true;
             item.rendered_px = 0;
         }
+        if (old.capsule_text_color != p.capsule_text_color && p.capsule_numbers && !is_logo) changed = true;
         if (old.capsule_margin != p.capsule_margin && p.capsule_anchor != ANCHOR_CUSTOM) margin_changed = true;
         if (old.capsule_gap != p.capsule_gap && p.capsule_numbers && !is_logo) changed = true;
         item.prefs = p;
@@ -2880,32 +3039,82 @@ void ShutdownTaskbarBattery() {
     for (auto *w : widgets) if (w) ShutdownWidget(*w);
 }
 
+struct ActiveMonitorList {
+    wchar_t names[MAX_DEVICES][CCHDEVICENAME] = {};
+    size_t count = 0;
+};
+
+static BOOL CALLBACK CollectActiveMonitor(HMONITOR mon, HDC, LPRECT, LPARAM lp) {
+    auto *list = reinterpret_cast<ActiveMonitorList *>(lp);
+    if (!list || list->count >= MAX_DEVICES) return FALSE;
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, reinterpret_cast<MONITORINFO *>(&mi)) && mi.szDevice[0]) {
+        for (size_t i = 0; i < list->count; ++i)
+            if (!_wcsicmp(list->names[i], mi.szDevice)) return TRUE;
+        wcsncpy(list->names[list->count], mi.szDevice, CCHDEVICENAME - 1);
+        list->names[list->count][CCHDEVICENAME - 1] = L'\0';
+        ++list->count;
+    }
+    return TRUE;
+}
+
 bool SyncTaskbarBattery(const TaskbarBatteryView *items, size_t count, bool dark) {
-    wchar_t screens[MAX_DEVICES][CCHDEVICENAME] = {};
+    // One membership mask per screen keeps synchronization small even with
+    // 16 fully populated specifications. The device order stays unchanged.
+    static_assert(MAX_DEVICES <= sizeof(unsigned) * 8);
+    unsigned members[MAX_DEVICES] = {};
+    size_t screens[MAX_DEVICES] = {};
+    size_t screen_count = 0;
     bool used[MAX_DEVICES] = {};
     bool available = false;
     count = items ? std::min(count, MAX_DEVICES) : 0;
-    for (size_t i = 0; i < count; ++i)
-        wcscpy(screens[i], DisplayFor(items[i].device ? items[i].device->id : nullptr).taskbar_display);
+    ActiveMonitorList active;
+    if (count) EnumDisplayMonitors(nullptr, nullptr, CollectActiveMonitor, reinterpret_cast<LPARAM>(&active));
     for (size_t i = 0; i < count; ++i) {
-        if (!screens[i][0]) continue;
-        size_t slot = MAX_DEVICES;
-        for (size_t j = 0; j < MAX_DEVICES; ++j) {
-            if (used[j]) continue;
-            if (slot == MAX_DEVICES) slot = j;
-            if (widgets[j] && !_wcsicmp(widgets[j]->display, screens[i])) { slot = j; break; }
+        const auto prefs = DisplayFor(items[i].device ? items[i].device->id : nullptr);
+        for (size_t m = 0; m < active.count; ++m) {
+            if (!DisplaySpecMatches(prefs.taskbar_display, active.names[m])) continue;
+            if (!members[m]) screens[screen_count++] = m;
+            members[m] |= 1u << i;
         }
-        used[slot] = true;
-        auto *w = GetWidget(slot);
+    }
+
+    size_t assigned[MAX_DEVICES];
+    for (size_t s = 0; s < screen_count; ++s) assigned[s] = MAX_DEVICES;
+    for (size_t s = 0; s < screen_count; ++s) {
+        for (size_t j = 0; j < MAX_DEVICES; ++j) {
+            if (!used[j] && widgets[j] && !_wcsicmp(widgets[j]->display, active.names[screens[s]])) {
+                assigned[s] = j;
+                used[j] = true;
+                break;
+            }
+        }
+    }
+    for (size_t s = 0; s < screen_count; ++s) {
+        if (assigned[s] != MAX_DEVICES) continue;
+        for (size_t j = 0; j < MAX_DEVICES; ++j) {
+            if (!used[j] && (!widgets[j] || !widgets[j]->window)) {
+                assigned[s] = j;
+                used[j] = true;
+                break;
+            }
+        }
+        if (assigned[s] == MAX_DEVICES) {
+            for (size_t j = 0; j < MAX_DEVICES; ++j) {
+                if (!used[j]) { assigned[s] = j; used[j] = true; break; }
+            }
+        }
+    }
+    for (size_t s = 0; s < screen_count; ++s) {
+        if (assigned[s] == MAX_DEVICES) continue;
+        auto *w = GetWidget(assigned[s]);
         TaskbarBatteryView group[MAX_DEVICES] = {};
         size_t n = 0;
-        group[n++] = items[i];
-        for (size_t j = i + 1; j < count; ++j) {
-            if (_wcsicmp(screens[i], screens[j])) continue;
-            group[n++] = items[j];
-            screens[j][0] = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (members[screens[s]] & (1u << i)) group[n++] = items[i];
         }
-        if (SyncWidget(*w, screens[i], group, n, dark)) available = true;
+        if (n && SyncWidget(*w, active.names[screens[s]], group, n, dark)) available = true;
     }
     for (size_t i = 0; i < MAX_DEVICES; ++i)
         if (!used[i] && widgets[i] && (widgets[i]->window || widgets[i]->probe_thread)) ShutdownWidget(*widgets[i]);
@@ -3033,7 +3242,11 @@ static DropTarget DropAt(POINT pt) {
         target.tray = cursor >= full.end - MulDiv(100, GetWindowDpiSafe(bar), 96);
     const auto prefs = DisplayFor(drag.id);
     const int dpi = GetWindowDpiSafe(bar);
-    const LONG inset = MulDiv(4, dpi, 96) + MulDiv(CapsuleLength(prefs.capsule_numbers, vertical, prefs.capsule_gap), dpi, 96) / 2;
+    const float thickness_dip = static_cast<float>(vertical ? (r.right - r.left) : (r.bottom - r.top)) * 96.f / static_cast<float>(dpi);
+    const auto cm = ComputeCapsuleMetrics(prefs.capsule_numbers, vertical, prefs.capsule_gap,
+        prefs.capsule_scale, GetEffectiveDeviceScale(GetState(), drag.id),
+        GetEffectiveDeviceStyle(GetState(), drag.id) == TRAY_STYLE_PULSAR, thickness_dip);
+    const LONG inset = MulDiv(4, dpi, 96) + lroundf(cm.length * static_cast<float>(dpi) / 96.f) / 2;
     const LONG length = std::max<LONG>(1, full.end - full.first - inset * 2);
     target.position = MulDiv(std::clamp(cursor - full.first - inset, 0L, length), kPositionScale, length);
     return target;
@@ -3126,12 +3339,17 @@ static void CALLBACK DragTick(HWND, UINT, UINT_PTR, DWORD) {
     if (!target.bar || (finished.tray && target.tray)) return;
     auto prefs = DisplayFor(finished.id);
     prefs.display_mode = target.tray ? DISPLAY_MODE_TRAY_ONLY : DISPLAY_MODE_TASKBAR_ONLY;
+    unsigned fields = DISP_MODE;
     if (!target.tray) {
         prefs.capsule_anchor = ANCHOR_CUSTOM;
         prefs.capsule_position = target.position;
-        wcscpy(prefs.taskbar_display, target.display);
+        fields |= DISP_POSITION;
+        if (!DisplaySpecMatches(prefs.taskbar_display, target.display)) {
+            wcscpy(prefs.taskbar_display, target.display);
+            fields |= DISP_SCREEN;
+        }
     }
-    ApplyDisplay(finished.id, prefs, target.tray ? DISP_MODE : DISP_MODE | DISP_SCREEN | DISP_POSITION);
+    ApplyDisplay(finished.id, prefs, fields);
 }
 
 void ArmDeviceDrag(const char *id, bool from_tray) {

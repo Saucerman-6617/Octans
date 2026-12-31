@@ -25,7 +25,7 @@ void ArmDeviceDrag(const char *id, bool from_tray);
 bool ConsumeDeviceDragClick(bool from_tray);
 void CancelDeviceDrag();
 bool IsTaskbarBatteryActive();
-bool TaskbarGetAnchorPoint(POINT *out_pt, const char *device_id = nullptr);
+bool TaskbarGetAnchorPoint(POINT *out_pt, const char *device_id = nullptr, const POINT *prefer_near = nullptr);
 void OnTaskbarRefreshTimer();
 /* A negative value ends the preview and uses the saved preference. */
 void PreviewTaskbarPosition(int position, const char *id = nullptr);

@@ -14,6 +14,7 @@
 #include "octans_capture.h"
 #include "ui_updater.h"
 #include "octans_version.h"
+#include <mmsystem.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -74,15 +75,114 @@ static bool ResolveEffectiveDarkMode(ThemeMode mode) {
     return DetectSystemDarkMode();
 }
 
-static void EnsureDefaultTaskbarDisplay(wchar_t (&display)[CCHDEVICENAME]) {
+static void EnsureDefaultTaskbarDisplay(wchar_t (&display)[kTaskbarDisplayCap]) {
     if (display[0]) return;
     HMONITOR primary = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi = {};
     mi.cbSize = sizeof(mi);
     if (primary && GetMonitorInfoW(primary, reinterpret_cast<MONITORINFO *>(&mi)) && mi.szDevice[0]) {
-        wcsncpy(display, mi.szDevice, CCHDEVICENAME - 1);
-        display[CCHDEVICENAME - 1] = L'\0';
+        wcsncpy(display, mi.szDevice, kTaskbarDisplayCap - 1);
+        display[kTaskbarDisplayCap - 1] = L'\0';
     }
+}
+
+bool DisplaySpecIsAll(const wchar_t *spec) {
+    return spec && spec[0] == L'*' && spec[1] == L'\0';
+}
+
+bool DisplaySpecMatches(const wchar_t *spec, const wchar_t *display) {
+    if (!spec || !spec[0] || !display || !display[0]) return false;
+    if (DisplaySpecIsAll(spec)) return true;
+    const size_t dlen = wcslen(display);
+    const wchar_t *p = spec;
+    while (*p) {
+        while (*p == L';' || *p == L' ') ++p;
+        const wchar_t *start = p;
+        while (*p && *p != L';') ++p;
+        const wchar_t *end = p;
+        while (end > start && end[-1] == L' ') --end;
+        if (static_cast<size_t>(end - start) == dlen && _wcsnicmp(start, display, dlen) == 0)
+            return true;
+    }
+    return false;
+}
+
+int DisplaySpecCount(const wchar_t *spec) {
+    if (!spec || !spec[0]) return 0;
+    if (DisplaySpecIsAll(spec)) return -1;
+    int count = 0;
+    const wchar_t *p = spec;
+    while (*p) {
+        while (*p == L';' || *p == L' ') ++p;
+        const wchar_t *start = p;
+        while (*p && *p != L';') ++p;
+        const wchar_t *end = p;
+        while (end > start && end[-1] == L' ') --end;
+        if (end > start) ++count;
+    }
+    return count;
+}
+
+bool DisplaySpecToggle(wchar_t (&spec)[kTaskbarDisplayCap], const wchar_t *target,
+                       const wchar_t (*all_displays)[CCHDEVICENAME], int all_count) {
+    if (!target || !target[0]) return false;
+    if (DisplaySpecIsAll(target)) {
+        wcscpy(spec, L"*");
+        return true;
+    }
+    if (!all_displays || all_count <= 0) return false;
+    if (all_count > static_cast<int>(MAX_DEVICES)) all_count = static_cast<int>(MAX_DEVICES);
+    bool sel[MAX_DEVICES] = {};
+    const bool was_all = DisplaySpecIsAll(spec);
+    int target_idx = -1;
+    for (int i = 0; i < all_count; ++i) {
+        sel[i] = was_all ? true : DisplaySpecMatches(spec, all_displays[i]);
+        if (_wcsicmp(all_displays[i], target) == 0) target_idx = i;
+    }
+    if (target_idx < 0) return false;
+    sel[target_idx] = !sel[target_idx];
+
+    int active = 0;
+    for (int i = 0; i < all_count; ++i) if (sel[i]) ++active;
+    if (active <= 0) return false;
+
+    wchar_t out[kTaskbarDisplayCap] = {};
+    size_t pos = 0;
+    for (int i = 0; i < all_count; ++i) {
+        if (!sel[i] || !all_displays[i][0]) continue;
+        const size_t len = wcslen(all_displays[i]);
+        if (pos + (pos ? 1u : 0u) + len >= kTaskbarDisplayCap) return false;
+        if (pos) out[pos++] = L';';
+        wmemcpy(out + pos, all_displays[i], len);
+        pos += len;
+    }
+    out[pos] = L'\0';
+    if (!pos) return false;
+    wcscpy(spec, out);
+    return true;
+}
+
+bool ParseHexColor(const wchar_t *text, uint32_t *out_rgb) {
+    if (!text || !out_rgb) return false;
+    while (*text == L' ' || *text == L'\t') ++text;
+    if (*text == L'#') ++text;
+    uint32_t v = 0;
+    int digits = 0;
+    while (*text && *text != L' ' && *text != L'\t') {
+        wchar_t ch = *text++;
+        uint32_t nib = 0;
+        if (ch >= L'0' && ch <= L'9') nib = static_cast<uint32_t>(ch - L'0');
+        else if (ch >= L'a' && ch <= L'f') nib = static_cast<uint32_t>(ch - L'a' + 10);
+        else if (ch >= L'A' && ch <= L'F') nib = static_cast<uint32_t>(ch - L'A' + 10);
+        else return false;
+        if (digits >= 6) return false;
+        v = (v << 4) | nib;
+        ++digits;
+    }
+    while (*text == L' ' || *text == L'\t') ++text;
+    if (*text != L'\0' || digits != 6) return false;
+    *out_rgb = v & 0x00FFFFFFu;
+    return true;
 }
 
 static void GetUiIniPath(wchar_t out_dir[MAX_PATH], wchar_t out_ini[MAX_PATH]) {
@@ -106,7 +206,7 @@ static constexpr void CopyDisplayFields(DisplayPrefs &dst, const DisplayPrefs &s
     if (mask & DISP_POLL) dst.poll_interval_seconds = src.poll_interval_seconds;
     if (mask & DISP_MODE) dst.display_mode = src.display_mode;
     if (mask & DISP_SCREEN) {
-        for (size_t i = 0; i < CCHDEVICENAME; ++i) dst.taskbar_display[i] = src.taskbar_display[i];
+        for (size_t i = 0; i < kTaskbarDisplayCap; ++i) dst.taskbar_display[i] = src.taskbar_display[i];
     }
     if (mask & DISP_POSITION) {
         dst.capsule_anchor = src.capsule_anchor;
@@ -118,6 +218,8 @@ static constexpr void CopyDisplayFields(DisplayPrefs &dst, const DisplayPrefs &s
     if (mask & DISP_BOLD) dst.capsule_bold = src.capsule_bold;
     if (mask & DISP_BACKGROUND) dst.capsule_background = src.capsule_background;
     if (mask & DISP_ROUNDNESS) dst.capsule_roundness = src.capsule_roundness;
+    if (mask & DISP_SCALE) dst.capsule_scale = src.capsule_scale;
+    if (mask & DISP_TEXT_COLOR) dst.capsule_text_color = src.capsule_text_color;
 }
 
 static constexpr bool CheckDisplayOverrides() {
@@ -127,12 +229,15 @@ static constexpr bool CheckDisplayOverrides() {
     local.capsule_position = 345678;
     local.capsule_gap = 0;
     local.capsule_margin = 0;
+    local.capsule_scale = 250;
+    local.capsule_text_color = kTextColorFlag | 0xFFFFFFu;
     local.capsule_bold = true;
     local.capsule_numbers = false;
     local.taskbar_display[0] = L'B';
     global.capsule_roundness = 25;
     // A global bold change removes only the weight override.
-    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN | DISP_GAP | DISP_MARGIN;
+    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN | DISP_GAP | DISP_MARGIN |
+                      DISP_SCALE | DISP_TEXT_COLOR;
     DisplayPrefs effective = global;
     CopyDisplayFields(effective, local, fields & ~DISP_BOLD);
     return effective.display_mode == DISPLAY_MODE_TASKBAR_ONLY && effective.taskbar_display[0] == L'B' &&
@@ -140,6 +245,8 @@ static constexpr bool CheckDisplayOverrides() {
            !effective.capsule_bold && !effective.capsule_numbers && effective.capsule_roundness == 25 &&
            effective.capsule_margin == 0 && global.capsule_margin == kDefaultCapsuleMargin &&
            effective.capsule_gap == 0 && global.capsule_gap == kDefaultCapsuleGap &&
+           effective.capsule_scale == 250 && global.capsule_scale == kDefaultCapsuleScale &&
+           effective.capsule_text_color == (kTextColorFlag | 0xFFFFFFu) && global.capsule_text_color == kTextColorAuto &&
            global.display_mode == DISPLAY_MODE_TRAY_ONLY && global.capsule_numbers;
 }
 static_assert(CheckDisplayOverrides());
@@ -186,7 +293,7 @@ int NebulaInkStep(const char *id) {
 // Store only explicit overrides. The device ID, not the transient slot, owns the row.
 static void StoreDisplay(const DeviceDisplay &entry) {
     if (g_state.demo_hooks.on_action) return;
-    wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {}, value[160] = {};
+    wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {}, value[kTaskbarDisplayCap + 64] = {};
     GetUiIniPath(dir, ini);
     if (dir[0]) CreateDirectoryW(dir, nullptr);
     if (!MultiByteToWideChar(CP_UTF8, 0, entry.id, -1, key, 64)) return;
@@ -194,18 +301,27 @@ static void StoreDisplay(const DeviceDisplay &entry) {
     const unsigned display_mask = entry.mask & DISP_ALL;
     wchar_t gap[8] = {};
     if (display_mask & DISP_GAP) _snwprintf(gap, 7, L"%d,", p.capsule_gap);
-    _snwprintf(value, 159, L"%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%ls%ls", display_mask,
+    _snwprintf(value, ARRAYSIZE(value) - 1, L"%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%ls%ls", display_mask,
         static_cast<int>(p.display_mode), p.capsule_anchor, p.capsule_position, p.capsule_numbers,
-        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.capsule_transparency, p.theme_mode, p.nebula_white, gap, p.taskbar_display);
+        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.capsule_transparency, p.theme_mode, p.nebula_white, gap, (display_mask & DISP_SCREEN) ? p.taskbar_display : L"");
     WritePrivateProfileStringW(L"DeviceDisplay", key, display_mask ? value : nullptr, ini);
     // Keep the legacy display row readable, including optional signed icon gaps.
-    _snwprintf(value, 159, L"%d", p.capsule_margin);
+    _snwprintf(value, ARRAYSIZE(value) - 1, L"%d", p.capsule_margin);
     WritePrivateProfileStringW(L"DeviceMargin", key, (entry.mask & DISP_MARGIN) ? value : nullptr, ini);
+    _snwprintf(value, ARRAYSIZE(value) - 1, L"%d", p.capsule_scale);
+    WritePrivateProfileStringW(L"DeviceCapsuleScale", key,
+        (entry.mask & DISP_SCALE) && p.capsule_scale != kDefaultCapsuleScale ? value : nullptr, ini);
+    if ((entry.mask & DISP_TEXT_COLOR) && (p.capsule_text_color & kTextColorFlag)) {
+        _snwprintf(value, ARRAYSIZE(value) - 1, L"%06X", p.capsule_text_color & 0x00FFFFFFu);
+        WritePrivateProfileStringW(L"DeviceTextColor", key, value, ini);
+    } else {
+        WritePrivateProfileStringW(L"DeviceTextColor", key, nullptr, ini);
+    }
 }
 
 static void LoadDeviceDisplays(const wchar_t *ini) {
     for (auto &entry : g_state.displays) entry = {};
-    wchar_t rows[4096] = {};
+    wchar_t rows[MAX_DEVICES * (64 + 64 + kTaskbarDisplayCap) + 2] = {};
     GetPrivateProfileSectionW(L"DeviceDisplay", rows, ARRAYSIZE(rows), ini);
     for (wchar_t *row = rows, *next; *row; row = next) {
         next = row + wcslen(row) + 1;
@@ -214,7 +330,7 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         *data++ = 0;
         char id[64] = {};
         if (!WideCharToMultiByte(CP_UTF8, 0, row, -1, id, sizeof(id), nullptr, nullptr)) continue;
-        // Eight (v2.1.8) or eleven integers, optional gap, then the display name.
+        // Eight (v2.1.8) or eleven integers, optional gap, then the display name(s).
         int v[12] = {};
         bool valid = true;
         size_t fields = 0;
@@ -227,7 +343,7 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
             data = end + 1;
         }
         if (!valid || v[8] > 100 || v[9] > 2 || v[10] > 1 || !v[0] || (v[0] & ~DISP_ALL) || v[1] > 2 || v[3] > kPositionScale ||
-            v[7] > 100 || wcslen(data) >= CCHDEVICENAME) continue;
+            v[7] > 100 || wcslen(data) >= kTaskbarDisplayCap) continue;
         auto *entry = FindDisplay(id, true);
         if (!entry) continue;
         entry->mask = v[0];
@@ -256,6 +372,7 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
             wchar_t *end = nullptr;
             const long n = wcstol(value, &end, 10);
             char id[64] = {};
+            if (field == DISP_SCALE && (n == kDefaultCapsuleScale || n % kCapsuleScaleStep)) continue;
             if (end == value || *end || n < low || n > high ||
                 !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
             if (auto *entry = FindDisplay(id, true)) {
@@ -266,6 +383,22 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
     };
     load_option(L"DevicePoll", DISP_POLL, 15, 300, &DisplayPrefs::poll_interval_seconds);
     load_option(L"DeviceMargin", DISP_MARGIN, kMinCapsuleMargin, kMaxCapsuleMargin, &DisplayPrefs::capsule_margin);
+    load_option(L"DeviceCapsuleScale", DISP_SCALE, kMinCapsuleScale, kMaxCapsuleScale, &DisplayPrefs::capsule_scale);
+    GetPrivateProfileSectionW(L"DeviceTextColor", rows, ARRAYSIZE(rows), ini);
+    for (wchar_t *row = rows, *next; *row; row = next) {
+        next = row + wcslen(row) + 1;
+        wchar_t *value = wcschr(row, L'=');
+        if (!value) continue;
+        *value++ = 0;
+        uint32_t rgb = 0;
+        char id[64] = {};
+        if (!ParseHexColor(value, &rgb) ||
+            !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
+        if (auto *entry = FindDisplay(id, true)) {
+            entry->mask |= DISP_TEXT_COLOR;
+            entry->prefs.capsule_text_color = kTextColorFlag | rgb;
+        }
+    }
 }
 
 static void LoadUiConfig() {
@@ -296,9 +429,10 @@ static void LoadUiConfig() {
     g_state.custom_panel_y = _wtoi(pos_w);
 
     g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 1, ini) != 0);
+    g_state.high_refresh_anim = (GetPrivateProfileIntW(L"UI", L"HighRefreshAnim", 0, ini) != 0);
     g_state.theme_mode = ResolveThemeModeConfig(static_cast<int>(GetPrivateProfileIntW(L"UI", L"ThemeMode", 0, ini)));
     g_state.is_dark = ResolveEffectiveDarkMode(g_state.theme_mode);
-    GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
+    GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, kTaskbarDisplayCap, ini);
     int raw_disp_mode = static_cast<int>(GetPrivateProfileIntW(L"UI", L"DisplayMode", -1, ini));
     g_state.display_mode = ResolveDisplayModeConfig(raw_disp_mode, g_state.taskbar_display[0] != L'\0');
     const UINT legacy_anchor = GetPrivateProfileIntW(L"UI", L"CapsuleFixedPos", 0, ini) ? ANCHOR_CUSTOM : ANCHOR_AUTO;
@@ -544,6 +678,7 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"PanelPosY", buf, ini);
 
     WritePrivateProfileStringW(L"UI", L"AutoCheckUpdates", g_state.auto_check_updates ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"UI", L"HighRefreshAnim", g_state.high_refresh_anim ? L"1" : L"0", ini);
     _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.theme_mode));
     WritePrivateProfileStringW(L"UI", L"ThemeMode", buf, ini);
     _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.display_mode));
@@ -1044,7 +1179,7 @@ static struct {
     bool valid;
 } pending_open;
 
-void ActionTriggerFullScan(const char *taskbar_device) {
+void ActionTriggerFullScan(const char *taskbar_device, const POINT *prefer_near) {
     DiscardSupersededScan();
     /* Full scan clears hidden device exclusions so previously deleted devices can be rediscovered. */
     if (g_state.hidden_count > 0) {
@@ -1065,7 +1200,7 @@ void ActionTriggerFullScan(const char *taskbar_device) {
 
     if (taskbar_device && g_state.modal_open) {
         POINT anchor = {};
-        if (!TaskbarGetAnchorPoint(&anchor, taskbar_device)) TrayGetTaskbarAnchorPoint(&anchor);
+        if (!TaskbarGetAnchorPoint(&anchor, taskbar_device, prefer_near)) TrayGetTaskbarAnchorPoint(&anchor);
         pending_open = {anchor.x, anchor.y, 0, {}, true};
         snprintf(pending_open.device_id, sizeof(pending_open.device_id), "%s", taskbar_device);
     } else if (!PanelIsVisible() && g_state.host_hwnd) {
@@ -1675,6 +1810,182 @@ void ActionToggleSleepingCapsules() {
                 g_state.tray_style, g_state.tray_scale);
 }
 
+void ActionToggleHighRefreshAnim() {
+    g_state.high_refresh_anim = !g_state.high_refresh_anim;
+    SaveUiConfig();
+    HWND panel = PanelGetHwnd();
+    if (panel) SendMessageW(panel, WM_APP_ANIM_RATE_CHANGED, 0, 0);
+    if (g_state.active_menu_hwnd) SendMessageW(g_state.active_menu_hwnd, WM_APP_ANIM_RATE_CHANGED, 0, 0);
+}
+
+UINT GetMonitorRefreshHz(HWND hwnd) {
+    UINT hz = 0;
+    HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (mon) {
+        MONITORINFOEXW mi = {};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, reinterpret_cast<MONITORINFO *>(&mi))) {
+            DEVMODEW dm = {};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                dm.dmDisplayFrequency > 1 && dm.dmDisplayFrequency <= 1000) {
+                hz = dm.dmDisplayFrequency;
+            }
+        }
+    }
+    if (!hz) {
+        DWM_TIMING_INFO ti = {};
+        ti.cbSize = sizeof(ti);
+        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) &&
+            ti.rateRefresh.uiNumerator > 0 && ti.rateRefresh.uiDenominator > 0) {
+            double rate = static_cast<double>(ti.rateRefresh.uiNumerator) /
+                          static_cast<double>(ti.rateRefresh.uiDenominator);
+            if (rate >= 30.0 && rate <= 1000.0) hz = static_cast<UINT>(lround(rate));
+        }
+    }
+    return (hz >= 30u && hz <= 1000u) ? hz : 60u;
+}
+
+// GetTickCount64 is too coarse for consecutive high-refresh placement/fade frames.
+double AnimationClockMs() {
+    LARGE_INTEGER now = {}, freq = {};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return 1000.0 * static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart);
+}
+
+static void CALLBACK HighRefreshTimerCallback(UINT, UINT, DWORD_PTR user, DWORD_PTR, DWORD_PTR) {
+    auto *p = reinterpret_cast<HighRefreshPacer *>(user);
+    if (!p || !p->hwnd) return;
+    if (p->frame_event) {
+        SetEvent(p->frame_event);
+        return;
+    }
+    if (InterlockedCompareExchange(&p->pending, p->generation, 0) == 0) {
+        if (!PostMessageW(p->hwnd, WM_APP_ANIM_TICK, p->tick_wp, p->generation)) {
+            InterlockedExchange(&p->pending, 0);
+        }
+    }
+}
+
+bool HighRefreshPacer::Start(HWND w, UINT_PTR tid, UINT fallback_ms, bool precise_fallback, WPARAM wp) {
+    if (!w) return false;
+    const bool want_hi = GetState().high_refresh_anim;
+    monitor = want_hi ? MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) : nullptr;
+    const UINT hz = want_hi ? GetMonitorRefreshHz(w) : 60u;
+    const bool want_mm = want_hi && hz > 65u;
+    const UINT want_ms = want_mm ? HighRefreshPeriodMs(hz) : fallback_ms;
+
+    if (active && hwnd == w && use_mm == want_mm && interval_ms == want_ms &&
+        (want_mm ? tick_wp == wp : timer_id == tid)) return true;
+    Stop();
+
+    // A posted message outlives timeKillEvent. Keep one outstanding message
+    // across rapid restarts on this route, even if the UI thread is busy.
+    if (hwnd != w || tick_wp != wp) InterlockedExchange(&pending, 0);
+    hwnd = w;
+    timer_id = tid;
+    tick_wp = wp;
+    interval_ms = want_ms;
+
+    if (want_mm) {
+        static LONG serial = 0;
+        do { generation = InterlockedIncrement(&serial); } while (!generation);
+        period_active = (timeBeginPeriod(1) == TIMERR_NOERROR);
+        mm_timer_id = timeSetEvent(
+            want_ms, 1u, HighRefreshTimerCallback,
+            reinterpret_cast<DWORD_PTR>(this),
+            TIME_PERIODIC | TIME_CALLBACK_FUNCTION | TIME_KILL_SYNCHRONOUS
+        );
+        if (mm_timer_id != 0) {
+            active = true;
+            use_mm = true;
+            return true;
+        }
+        if (period_active) {
+            timeEndPeriod(1);
+            period_active = false;
+        }
+    }
+
+    if (!tid) return false; // Synchronous blends fall back to AnimateWindow.
+    interval_ms = fallback_ms;
+    if (SetTimer(w, tid, fallback_ms, nullptr) == 0) {
+        interval_ms = 0;
+        return false;
+    }
+    if (precise_fallback) {
+        period_active = (timeBeginPeriod(1) == TIMERR_NOERROR);
+    }
+    active = true;
+    use_mm = false;
+    return true;
+}
+
+void HighRefreshPacer::Stop() {
+    const bool was_active = active;
+    active = false;
+    if (mm_timer_id != 0) {
+        timeKillEvent(mm_timer_id);
+        mm_timer_id = 0;
+    }
+    if (was_active && !use_mm && hwnd && timer_id) {
+        KillTimer(hwnd, timer_id);
+    }
+    if (period_active) {
+        timeEndPeriod(1);
+        period_active = false;
+    }
+    use_mm = false;
+    interval_ms = 0;
+}
+
+bool HighRefreshPacer::Acknowledge(LPARAM token) {
+    const LONG posted = static_cast<LONG>(token);
+    if (!posted || InterlockedCompareExchange(&pending, 0, posted) != posted) return false;
+    return active && use_mm && posted == generation;
+}
+
+// Like AnimateWindow, finish the short blend before entering/leaving the
+// modal loop. An auto-reset event coalesces late frames without pumping
+// arbitrary input or nesting another modal action while the owner changes.
+void FadeAnimatedPopup(HWND hwnd, bool show) {
+    if (!GetState().high_refresh_anim || !ClientAnimationsEnabled() ||
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED)) {
+        FadePopup(hwnd, show);
+        return;
+    }
+    HighRefreshPacer pacer;
+    pacer.frame_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!pacer.frame_event || !pacer.Start(hwnd, 0, 0)) {
+        if (pacer.frame_event) CloseHandle(pacer.frame_event);
+        FadePopup(hwnd, show);
+        return;
+    }
+    const auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+    const bool layered = SetLayeredWindowAttributes(hwnd, 0, show ? 0 : 255, LWA_ALPHA) != FALSE;
+    if (layered) {
+        if (show) {
+            ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+        }
+        const double duration = show ? 105.0 : 75.0;
+        const double start = AnimationClockMs();
+        while (WaitForSingleObject(pacer.frame_event, 32) == WAIT_OBJECT_0) {
+            const double t = (AnimationClockMs() - start) / duration;
+            if (t >= 1.0 || !SetLayeredWindowAttributes(hwnd, 0,
+                    static_cast<BYTE>(255.0 * (show ? t : 1.0 - t)), LWA_ALPHA)) break;
+        }
+        if (!show) ShowWindow(hwnd, SW_HIDE);
+        else SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+    }
+    pacer.Stop();
+    CloseHandle(pacer.frame_event);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+    if (!layered) FadePopup(hwnd, show);
+}
+
 void ActionToggleAutoCheckUpdates() {
     g_state.auto_check_updates = !g_state.auto_check_updates;
     SaveUiConfig();
@@ -1781,6 +2092,10 @@ void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
         if (fields & DISP_POSITION) SetTaskbarPositionTarget(id);
         entry->mask |= fields;
         CopyDisplayFields(entry->prefs, prefs, fields);
+        if ((fields & DISP_SCALE) && entry->prefs.capsule_scale == kDefaultCapsuleScale)
+            entry->mask &= ~DISP_SCALE;
+        if ((fields & DISP_TEXT_COLOR) && !(entry->prefs.capsule_text_color & kTextColorFlag))
+            entry->mask &= ~DISP_TEXT_COLOR;
         StoreDisplay(*entry);
         if (pin) {
             ActionTogglePinDevice(id);
@@ -1910,6 +2225,7 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks) {
         g_state.tray_style = TRAY_STYLE_OCTANS;
         g_state.tray_scale = kDefaultTrayScale;
         g_state.display_mode = DISPLAY_MODE_TRAY_ONLY;
+        g_state.high_refresh_anim = false;
         g_state.auto_taskbar = false;
         g_state.auto_count = 0;
         g_state.taskbar_display[0] = L'\0';
@@ -1964,12 +2280,15 @@ void ActionShowContextMenu(int screen_x, int screen_y, int clicked_device_index,
 static void SelectBatteryIcon(int x, int y, UINT uid, const char *device_id) {
     HWND popup = g_state.active_settings_hwnd ? g_state.active_settings_hwnd : g_state.active_menu_hwnd;
     if (popup && IsWindow(popup)) {
+        // A modal color picker or confirmation owns the next click. Do not
+        // replay it later when the settings / menu chain finally unwinds.
+        if (!IsWindowEnabled(popup)) return;
         pending_open.x = x;
         pending_open.y = y;
         pending_open.uid = uid;
         snprintf(pending_open.device_id, sizeof(pending_open.device_id), "%s", device_id ? device_id : "");
         pending_open.valid = true;
-        SendMessageW(popup, WM_APP_DISMISS_FOR_PANEL, 0, 0);
+        if (SendMessageW(popup, WM_APP_DISMISS_FOR_PANEL, 0, 0)) pending_open.valid = false;
         return;
     }
     if (g_state.modal_open) return;
@@ -2313,6 +2632,7 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     st.custom_panel_x = 0;
     st.custom_panel_y = 0;
     st.auto_check_updates = true;
+    st.high_refresh_anim = false;
     st.last_update_check_sec = 0;
     st.update_available = false;
     st.update_check_running = false;

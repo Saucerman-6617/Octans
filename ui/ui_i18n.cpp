@@ -305,7 +305,7 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"跟随主题", L"跟隨主題", L"Match theme", L"テーマに合わせる", L"테마에 맞춤", L"По теме" },
     { L"白色", L"白色", L"White", L"白", L"흰색", L"Белый" },
     /* STR_AUTO_TASKBAR */
-    { L"自动在任务栏显示在线设备", L"自動在工作列顯示線上裝置", L"Auto-show connected devices", L"接続した機器を自動表示", L"연결된 기기 자동 표시", L"Показывать при подключении" },
+    { L"自动在任务栏显示在线设备", L"自動在工作列顯示線上裝置", L"Auto-show online devices", L"接続した機器を自動表示", L"연결된 기기 자동 표시", L"Показ при подключении" },
     /* STR_AUTO_TASKBAR_DEVICE */
     { L"自动显示此设备", L"自動顯示此裝置", L"Auto-show this device", L"この機器を自動表示", L"이 기기 자동 표시", L"Автопоказ устройства" },
     /* STR_HIDE_SLEEPING_CAPSULES */
@@ -313,7 +313,7 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     /* STR_CAPSULE_NUMBERS */
     { L"显示电量数字", L"顯示電量數字", L"Show percentage", L"残量の数値を表示", L"배터리 수치 표시", L"Показать проценты" },
     /* STR_CAPSULE_BOLD */
-    { L"数字加粗", L"數字加粗", L"Bold percentage", L"数値を太字にする", L"수치 굵게 표시", L"Жирные цифры" },
+    { L"数字加粗", L"數字加粗", L"Bold percentage", L"数値を太字にする", L"수치 굵게 표시", L"Полужирные цифры" },
     /* STR_CAPSULE_BG */
     { L"显示胶囊背景", L"顯示膠囊背景", L"Show background", L"背景を表示", L"배경 표시", L"Показать фон" },
     /* STR_CAPSULE_MARGIN */
@@ -501,6 +501,41 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"已保留之前的报告，请继续诊断当前设备。", L"已保留先前的報告，請繼續診斷目前裝置。", L"Reports kept. Retry the current device.", L"前の結果を保持しました。診断を再開できます。", L"이전 결과가 저장됐습니다. 현재 기기를 다시 검사하세요.", L"Отчёты сохранены. Повторите проверку." },
     { L"设备诊断", L"裝置診斷", L"Device diagnostics", L"機器診断", L"기기 진단", L"Диагностика устройств" },
     { L"电量与提醒", L"電量與提醒", L"Battery and alerts", L"バッテリーと通知", L"배터리 및 알림", L"Батарея и оповещения" },
+    /* STR_CAPSULE_SCALE */
+    { L"缩放比例", L"縮放比例", L"Scale", L"拡大率", L"배율", L"Масштаб" },
+    /* STR_CAPSULE_TEXT_COLOR */
+    { L"数字颜色", L"數字顏色", L"Number color", L"数値の色", L"숫자 색상", L"Цвет цифр" },
+    /* STR_COLOR_BLACK */
+    { L"黑色", L"黑色", L"Black", L"黒", L"검정", L"Чёрный" },
+    /* STR_COLOR_GREEN */
+    { L"绿色", L"綠色", L"Green", L"緑", L"초록", L"Зелёный" },
+    /* STR_COLOR_BLUE */
+    { L"蓝色", L"藍色", L"Blue", L"青", L"파랑", L"Синий" },
+    /* STR_COLOR_YELLOW */
+    { L"黄色", L"黃色", L"Yellow", L"黄", L"노랑", L"Жёлтый" },
+    /* STR_COLOR_RED */
+    { L"红色", L"紅色", L"Red", L"赤", L"빨강", L"Красный" },
+    /* STR_COLOR_CUSTOM */
+    { L"自定义颜色…", L"自訂顏色…", L"Custom color…", L"カスタム色…", L"사용자 지정…", L"Свой цвет…" },
+    /* STR_COLOR_PICKER_TITLE */
+    { L"自定义数字颜色", L"自訂數字顏色", L"Custom Number Color", L"数値の色を設定", L"숫자 색상 지정", L"Цвет цифр" },
+    /* STR_HIGH_REFRESH_ANIM */
+    { L"动画跟随刷新率", L"動畫跟隨更新率", L"Match refresh rate", L"リフレッシュレート同期", L"화면 주사율 동기화", L"Частота анимации" },
+    /* STR_HIGH_REFRESH_DESC */
+    { L"仅动画时生效，会增加性能消耗", L"僅動畫時生效，會增加效能消耗", L"Smoother popups, uses more CPU", L"滑らかに描画・負荷が増加します", L"부드러운 전환 · 성능 소모 증가", L"Плавнее, но выше нагрузка ЦП" },
+    /* STR_HIGH_REFRESH_ON_DESC */
+    { L"已开启 · 动画期间增加性能消耗", L"已開啟 · 動畫期間增加效能消耗", L"On · Higher CPU during anims", L"オン · アニメ中の負荷が増加", L"켜짐 · 애니메이션 시 성능 소모", L"Вкл. · Выше нагрузка ЦП" },
+    /* STR_HIGH_REFRESH_WARN */
+    { L"面板和弹窗动画会跟随所在显示器的刷新率，动画期间会增加 CPU 占用和功耗。动画结束后停止高刷。是否开启？",
+      L"面板和彈窗動畫會跟隨所在顯示器的更新頻率，動畫期間會增加 CPU 使用率和耗電量。動畫結束後停止高更新率。是否開啟？",
+      L"Panel and popup animations will follow your display’s refresh rate. This uses more CPU and power while animations run. Enable this option?",
+      L"パネルとポップアップのアニメーションをモニターのリフレッシュレートに合わせます。アニメーション中は CPU 使用率と消費電力が増えます。有効にしますか？",
+      L"패널과 팝업 애니메이션을 모니터 주사율에 맞춥니다. 애니메이션 중 CPU 사용량과 전력 소모가 증가합니다. 켜시겠습니까?",
+      L"Анимация панели и окон будет подстраиваться под частоту обновления экрана. Во время анимации возрастут нагрузка на ЦП и энергопотребление. Включить?" },
+    /* STR_ALL_DISPLAYS */
+    { L"所有显示器", L"所有顯示器", L"All displays", L"すべて", L"모든 화면", L"Все экраны" },
+    /* STR_SELECTED_DISPLAYS_FMT */
+    { L"已选 %d 屏", L"已選 %d 屏", L"%d displays", L"%d画面", L"%d개 화면", L"Экранов: %d" },
 };
 
 const wchar_t *Tr(StrId id) {

@@ -113,6 +113,7 @@ struct MenuState {
 
     /* Smooth animations (theme and display style selectors) */
     bool anim_active = false;
+    HighRefreshPacer anim_pacer;
     LARGE_INTEGER qpc_freq = {};
     LARGE_INTEGER qpc_last = {};
     float seg_pos = 0.0f;         /* 0.0 = Octans, 1.0 = Nebula, 2.0 = Pulsar, 3.0 = Quasar */
@@ -372,7 +373,7 @@ static void DismissMenu(MenuState &m, bool outside) {
     m.done = true;
     if (outside) m.dismissed_by_outside = true;
     if (m.hwnd) {
-        if (IsWindowVisible(m.hwnd)) FadePopup(m.hwnd, false);
+        if (IsWindowVisible(m.hwnd)) FadeAnimatedPopup(m.hwnd, false);
         PostMessageW(m.hwnd, WM_NULL, 0, 0);
     }
 }
@@ -1196,16 +1197,15 @@ static void StartMenuAnim(MenuState &m) {
     if (!m.hwnd) return;
     if (!m.anim_active) {
         QueryPerformanceCounter(&m.qpc_last);
-        SetTimer(m.hwnd, TIMER_MENU_ANIM, 10, nullptr);
-        m.anim_active = true;
+        if (m.anim_pacer.Start(m.hwnd, TIMER_MENU_ANIM, 10u)) {
+            m.anim_active = true;
+        }
     }
 }
 
 static void StopMenuAnim(MenuState &m) {
-    if (m.anim_active && m.hwnd) {
-        KillTimer(m.hwnd, TIMER_MENU_ANIM);
-        m.anim_active = false;
-    }
+    m.anim_pacer.Stop();
+    m.anim_active = false;
 }
 
 static bool IsAnyMouseBtnDown() {
@@ -1397,8 +1397,24 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
 
+        case WM_SHOWWINDOW:
+        case WM_NCDESTROY:
+            if (m && !wp) StopMenuAnim(*m);
+            break;
+        case WM_WINDOWPOSCHANGED:
+        case WM_DISPLAYCHANGE:
+        case WM_APP_ANIM_RATE_CHANGED:
+            if (m && m->anim_active && (msg != WM_WINDOWPOSCHANGED || m->anim_pacer.ChangedMonitor()))
+                m->anim_active = m->anim_pacer.Start(hwnd, TIMER_MENU_ANIM, 10u);
+            break;
+        case WM_APP_ANIM_TICK:
+            if (m && m->anim_pacer.Acknowledge(lp)) {
+                StepMenuAnim(*m);
+            }
+            return 0;
+
         case WM_TIMER:
-            if (m && wp == TIMER_MENU_ANIM) {
+            if (m && wp == TIMER_MENU_ANIM && m->anim_pacer.IsFallback()) {
                 StepMenuAnim(*m);
                 return 0;
             }
@@ -1883,7 +1899,7 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
 
     m.created_ms = GetTickCount64();
     m.ready_for_dismiss = false;
-    FadePopup(hwnd, true);
+    FadeAnimatedPopup(hwnd, true);
     SetForegroundWindow(hwnd);
     SetActiveWindow(hwnd);
     RepaintMenu(m);
@@ -1891,7 +1907,7 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
 
     MSG msg = {};
     while (!m.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (m.done) break;
+        if (m.done && msg.message != WM_APP_ANIM_TICK) break;
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
             if (m.is_editing_name) {
                 CancelInlineRename(m);
@@ -1939,7 +1955,8 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     } else if (post_action == 2) {
         ActionRequestQuit();
     } else if (post_action == 3) {
-        ActionTriggerFullScan(from_taskbar ? m.device_id : nullptr);
+        // The same device may have a capsule on more than one monitor.
+        ActionTriggerFullScan(from_taskbar ? m.device_id : nullptr, from_taskbar ? &pt : nullptr);
     } else if (post_action == 4) {
         if (MenuDeviceIndex(m) >= 0) ActionRemoveDevice(m.device_id);
     } else if (post_action == 5) {
