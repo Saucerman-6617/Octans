@@ -1,9 +1,9 @@
 {
-  "version": "2.1.36",
-  "notes": "Octans v2.1.36 新增多显示器任务栏显示范围选择、单设备任务栏 100%–300% 缩放与自定义数字颜色，并在全局设置中新增默认关闭的「动画跟随刷新率」开关。高刷屏与多屏热插拔表现仍待实机复测。",
-  "sha256": "E345DBB16D4068E3C45715FEBEF5F48707363AA2FCBC8AE5A622F3F07033EC82",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe",
+  "version": "2.1.37",
+  "notes": "Octans v2.1.37 修复扫描暂时受阻后可能持续不显示设备的问题，改善狼蛛 F87 Pro V2 部分接收器的识别和电量显示。新增戴灵 G4 部分 2.4G 接收器的电量读取，待实机验证。减少部分耳机接收器上的无效查询。",
+  "sha256": "412C0FA1A5C9EBACC879163E57797842D7FD0E9F571242D89EC2BC78CB3D9225",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

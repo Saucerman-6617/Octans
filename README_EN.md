@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe"><b>Download (v2.1.36)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe"><b>Download (v2.1.37)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe"><img alt="Download v2.1.36" src="https://img.shields.io/badge/download-v2.1.36-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe"><img alt="Download v2.1.37" src="https://img.shields.io/badge/download-v2.1.37-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -53,24 +53,24 @@
 - **Automatic device recognition**. After a successful battery reading, Octans remembers compatible detection methods locally. On subsequent launches and after updates, it tries these methods first and shows live readings while continuing to discover new devices. If you change receivers or a query fails, Octans tries other compatible methods automatically.
 - **At-a-Glance Taskbar Battery**: Click any device card in the panel to pin it directly to the Windows system tray or render live battery capsules directly on the taskbar (with multi-monitor selection and a standalone taskbar-only mode).
 - **Ultra-Low Resource Footprint**: Typically uses **0% CPU** and **< 5 MB RAM** at idle. Memory use can rise briefly when icons change or the panel opens. Octans loads no 3D graphics drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (automatic checks run at 24-hour intervals by default on new installations. Upgrades preserve your preference).
-- **Plug-and-Play**: Supports **124 mainstream brands** of 2.4G wireless mice, keyboards, headsets, and gamepads, automatically tracking USB 2.4G receiver hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
+- **Plug-and-Play**: Supports **125 mainstream brands** of 2.4G wireless mice, keyboards, headsets, and gamepads, automatically tracking USB 2.4G receiver hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
 
 ---
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.36.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.37.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.36.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.36.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.37.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.37.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.37/Octans-Setup-v2.1.37.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
 > After upgrading, you may need to pin some ATK mice and Bluetooth Switch Pro controllers again and restore their custom names and device settings.
 >
 > If a Bluetooth Switch Pro controller is missing, try a manual refresh outside a game. This may change how the controller reports input. If controls behave unexpectedly, disconnect and reconnect it over Bluetooth.
 
-Installer **2.67 MiB** (2,800,259 bytes) · App **1,091 KiB** · CLI **411.5 KiB**.
+Installer **2.67 MiB** (2,800,201 bytes) · App **1,091.5 KiB** · CLI **414.5 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
@@ -88,7 +88,7 @@ Installer **2.67 MiB** (2,800,259 bytes) · App **1,091 KiB** · CLI **411.5 KiB
 
 ## Supported Brands & Devices
 
-Supports wireless mice, keyboards, headsets, and gamepads from **124 brands** (plus 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
+Supports wireless mice, keyboards, headsets, and gamepads from **125 brands** (plus 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
 
 | Brand | Supported Devices & Popular Models |
 |---|---|
@@ -114,6 +114,7 @@ Supports wireless mice, keyboards, headsets, and gamepads from **124 brands** (p
 | **LunaFury** | LUNA33 EVO (2.4 GHz, community tested) |
 | **Oyrein / Scyrox / Rapoo / ATK / VGN** | PONG ZERO, V12L / V12M / V12L Ultra / V12M Ultra / V6S / V8s / V10 / LX08, VT3S V2 / VT7S V2 / VT6 MAX and several Air MAX V2 models, ATK 8K M, F1 V3 PIKACHU Edition (2.4 GHz / wired), Falcon 3 Extreme (additional 2.4 GHz receiver variants) and Extreme+. Some new connection modes await hardware verification. |
 | **ZhuAudio** | ZG4 wireless headset (2.4 GHz) |
+| **DaiLing** | G4 wireless headset (select 2.4 GHz receivers, pending hardware verification) |
 | **iLovbee / ROSESELSA / Beitong** | B75pro and iLovbee B98 (2.4 GHz) keyboards, BudsFeel MK2 Bluetooth earbuds, FIRST ANGEL earbuds with separate left, right and case readings, and KP40A controller |
 | **TOGAR / HP** | **TOGAR T9 / T9 2.0 / T9-TFT / T9 RGB** keyboards (wired) and the **HP Engineer 1** mouse (2.4G) |
 | **Flydigi Direwolf 3** | 2.4 GHz and wired USB in DInput mode, pending hardware verification |
@@ -130,7 +131,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**1,091 KiB**, and the standalone CLI `octans-cli.exe` is ~**411.5 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**1,091.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**414.5 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -144,7 +145,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, list-rules, re
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (16888 checks)
+tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (17304 checks)
 ```
 
 ### Build from Source
@@ -152,10 +153,10 @@ tests/      Unit tests covering protocol parsing, scan replay, table lookup, ded
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 16888 checks, and build build\Octans.exe
+# Build CLI, run all 17304 checks, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.36.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.37.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo
