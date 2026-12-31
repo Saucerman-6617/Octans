@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe"><b>Download (v2.1.35)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe"><b>Download (v2.1.36)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe"><img alt="Download v2.1.35" src="https://img.shields.io/badge/download-v2.1.35-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe"><img alt="Download v2.1.36" src="https://img.shields.io/badge/download-v2.1.36-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -59,27 +59,27 @@
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.35.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.36.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.35.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.35.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.35/Octans-Setup-v2.1.35.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.36.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.36.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.36/Octans-Setup-v2.1.36.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
 > After upgrading, you may need to pin some ATK mice and Bluetooth Switch Pro controllers again and restore their custom names and device settings.
 >
 > If a Bluetooth Switch Pro controller is missing, try a manual refresh outside a game. This may change how the controller reports input. If controls behave unexpectedly, disconnect and reconnect it over Bluetooth.
 
-Installer **2.66 MiB** (2,788,711 bytes) · App **1,046.5 KiB** · CLI **411.5 KiB**.
+Installer **2.67 MiB** (2,800,259 bytes) · App **1,091 KiB** · CLI **411.5 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
 > 2. Right-click a device card, tray icon, or taskbar indicator to rename the device or change its theme, icon, style, and size. Open **Device settings** for low-battery alerts, polling interval (15 seconds by default), and display location. On supported devices, **After detection** offers **Auto (default)**, **Passive only**, or **Active only**. Initial detection stays automatic. Active only uses known queries and sends no probes to passive-only devices.
-> 3. Open **… → Global settings** in the top right of the panel to manage startup, update checks, and language. Selecting a global theme or polling interval applies just that setting to all devices. When you check for updates or click Update in **About Octans**, Octans checks AtomGit and GitHub for the newest verifiable stable release. It verifies the SHA-256 checksum before installation and checks the installed app version before relaunching.
+> 3. Open **… → Global settings** in the top right of the panel to manage startup, update checks, language, and **Match refresh rate** (off by default). Selecting a global theme or polling interval applies just that setting to all devices. When you check for updates or click Update in **About Octans**, Octans checks AtomGit and GitHub for the newest verifiable stable release. It verifies the SHA-256 checksum before installation and checks the installed app version before relaunching.
 > 4. In global or device settings, select **Left of icons** or **Right of icons** and drag **Outer gap** to move the battery indicator closer to or farther from the app icons. The range is −10 to 64 (default 4). On horizontal taskbars, negative values use available padding without taking clicks from Start or the adjacent app. For a custom position, drag the slider to place the indicator directly.
-> 5. **Icon gap** controls the space between the icon and the percentage. It ranges from −6 to 12 (default 2). Negative values center the pair on horizontal taskbars and act as zero on vertical taskbars. In Pulsar, hide the separate percentage to scale the icon and its embedded digits together with the tray icon size slider.
-> 6. Place the indicator at either end of the taskbar, adjust background opacity and corner radius, or set Nebula icons to follow the theme or stay white. **Hide sleeping devices** keeps sleeping devices in the tray panel and restores their taskbar indicators when they wake. This option is off by default.
-> 7. In **Global settings**, choose **Taskbar** or **Both**, then turn on **Auto-show connected devices** (off by default). Devices appear when detected and disappear on disconnect. Pinned devices get priority. Unpinning also disables automatic display for that device. Turn **Auto-show this device** back on in **Device settings** to restore it.
+> 5. **Icon gap** controls the space between the icon and the percentage. It ranges from −6 to 12 (default 2). Negative values center the pair on horizontal taskbars and act as zero on vertical taskbars. Device settings also offer per-device taskbar scaling (100%–300%, bounded by taskbar thickness) and custom number colors. In Pulsar, hide the separate percentage to scale the icon and its embedded digits together with the tray icon size slider.
+> 6. Show the indicator on one, several, or all displays in **Display**, place it at either end of the taskbar, adjust background opacity and corner radius, or set Nebula icons to follow the theme or stay white. **Hide sleeping devices** keeps sleeping devices in the tray panel and restores their taskbar indicators when they wake. This option is off by default.
+> 7. In **Global settings**, choose **Taskbar** or **Both**, then turn on **Auto-show online devices** (off by default). Devices appear when detected and disappear on disconnect. Pinned devices get priority. Unpinning also disables automatic display for that device. Turn **Auto-show this device** back on in **Device settings** to restore it.
 > 8. In **Global settings → AI device setup**, enter each device’s brand, model and connection. Follow the guided diagnostics for each device. Review the raw reports, then choose **Copy prompt** to copy the complete reports for your coding agent.
 > 9. In **Settings → Support ticket**, device requests and bug reports use the same read-only diagnostics. Suggestions need no report. Nothing is uploaded automatically. Paste the report or attach the full .txt file on GitHub and review it before submitting.
 > 10. For standalone diagnostics, open **Global settings → Device diagnostics** above the ticket entry. You can also open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection to start recording. Unplug and reconnect the receiver or cable for that device, or reconnect it over Bluetooth. If you cannot reconnect or the wizard does not advance, choose **Skip to full scan**. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
@@ -130,7 +130,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**1,046.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**411.5 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**1,091 KiB**, and the standalone CLI `octans-cli.exe` is ~**411.5 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -144,7 +144,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, list-rules, re
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (16811 checks)
+tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (16888 checks)
 ```
 
 ### Build from Source
@@ -152,10 +152,10 @@ tests/      Unit tests covering protocol parsing, scan replay, table lookup, ded
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 16811 checks, and build build\Octans.exe
+# Build CLI, run all 16888 checks, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.35.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.36.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo
