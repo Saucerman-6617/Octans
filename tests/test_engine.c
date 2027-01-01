@@ -17142,11 +17142,18 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT(0, r.asleep);
     ASSERT_EQ_INT(0, strcmp(dev_id, "M3L1"));
 
-    rep[13] = 0x01u;  /* d[12] != 0: charging */
+    rep[13] = 0x01u;  /* d[12] = 1: charging */
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
     ASSERT_EQ_INT(94, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    rep[13] = 0x02u; rep[14] = 100u;  /* d[12] = 2: charge complete (hardware LED green) */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(rep, sizeof(rep), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
     ASSERT_EQ_INT(1, r.valid);
 
     rep[13] = 0x00u; rep[14] = 100u;
@@ -17226,6 +17233,17 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT(0, r.valid);
     ASSERT_EQ_INT(1, r.asleep);
     ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+
+    /* 0xC1 push uses the same charge code mapping: 1 charging / 2 full / 0 discharging. */
+    uint8_t c1[5] = {0x00u, 0xC1u, 0x01u, 100u, 0x02u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c1, sizeof(c1), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    c1[4] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(c1, sizeof(c1), &r, NULL));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 
     /* 3. Bad packets never leak through as 0 %. */
     rep[1] = 0x10u; rep[2] = 0x00u; rep[13] = 0x00u; rep[14] = 101u; rep[15] = 0x01u;
@@ -17343,6 +17361,15 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
     ASSERT_EQ_INT(0, r.asleep);
     ASSERT_EQ_INT(0, strcmp(dev_id, "M220"));
+    /* Full-charge 0x10 frame captured when the LED turned green (22:12:40):
+     * d[12]=0x02 -> FULL, level 100 %, online d[14]=1. */
+    wired_rep[13] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_rep, sizeof(wired_rep), &r, NULL));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+    wired_rep[13] = 0x01u; /* restore charging */
     /* Same frame with the charging bit cleared -> 100 % discharging, still online. */
     wired_rep[13] = 0x00u;
     octans_reading_init(&r);
@@ -17446,13 +17473,14 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
 
     octans_merge_state_t merge;
     octans_device_view_t v[2];
-    /* 6a. Both present, receiver first: one card, 2.4G label, USB charging info wins. */
+    /* 6a. Both present, receiver first: one card, 2.4G label, wired charging state with
+     *     the live 2.4G percentage (wired pins at 100 % during CV, receiver says 98 %). */
     octans_merge_init(&merge);
     octans_merge_apply(&merge, vk, 2, 1000ULL);
     ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
     ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
     ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
-    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
     ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
     ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
     /* 6b. Charging cable enumerated first: same single card and state. */
@@ -17462,14 +17490,14 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
     ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
     ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
-    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
     ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
     ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
     /* 6c. Next tick: receiver reports a fresh discharge sample, cable still charging. */
     octans_merge_apply(&merge, vk, 2, 16000ULL);
     ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
     ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
-    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
     ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
     /* 6d. Receiver goes silent (d[14]=0) while the cable still reports: the card stays
      *     single and switches to Wired charging 100 %. */
@@ -17514,7 +17542,7 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     octans_merge_apply(&merge, vk, 2, 16000ULL);
     ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
     ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
-    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT(98, v[0].battery_percent);
     ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
     /* 6g. Wireless-only receiver card (no cable): classic 2.4G discharging card, id unchanged. */
     octans_merge_init(&merge);
@@ -17532,6 +17560,45 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
     ASSERT_EQ_INT(100, v[0].battery_percent);
     ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    /* 6i. Green LED captured: wired charge_flag=2 (FULL) + live 2.4G 100 % -> 2.4G Full. */
+    octans_proto_reading_t vkf[2];
+    octans_proto_init_reading_from_entry(e24, &w24, &vkf[0]);
+    uint8_t w24_full[33];
+    memcpy(w24_full, w24_rep, sizeof(w24_full));
+    w24_full[14] = 100u;
+    w24_full[32] = octans_crc_sum_range(w24_full, 5u, 31u);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(w24_full, sizeof(w24_full), &vkf[0], NULL));
+    ASSERT_EQ_INT(100, vkf[0].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, vkf[0].power_state);
+    octans_proto_init_reading_from_entry(eusb, &wusb, &vkf[1]);
+    uint8_t wired_full[33];
+    memcpy(wired_full, wired_rep, sizeof(wired_full));
+    wired_full[13] = 0x02u;
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(wired_full, sizeof(wired_full), &vkf[1], NULL));
+    ASSERT_EQ_INT(100, vkf[1].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, vkf[1].power_state);
+    octans_merge_state_t merge_full;
+    octans_merge_init(&merge_full);
+    octans_merge_apply(&merge_full, vkf, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge_full, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
+    /* Receiver asleep at Full: single Wired card keeps FULL, not Charging. */
+    octans_proto_reading_t sleep_full;
+    octans_proto_init_reading_from_entry(e24, &w24, &sleep_full);
+    memcpy(w24_sleep, w24_full, sizeof(w24_sleep));
+    w24_sleep[15] = 0x00u;
+    w24_sleep[32] = octans_crc_sum_range(w24_sleep, 5u, 31u);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn(w24_sleep, sizeof(w24_sleep), &sleep_full, NULL));
+    octans_proto_reading_t full_only[2] = {sleep_full, vkf[1]};
+    octans_merge_init(&merge_full);
+    octans_merge_apply(&merge_full, full_only, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge_full, v, 2));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
 }
 
 int main(void) {

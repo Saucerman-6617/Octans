@@ -1660,7 +1660,8 @@ int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_readi
     }
     if (d[0] == 0xC1u && n >= 4u && d[2] <= 100u && d[2] > 0u) {
         out->battery_percent = (int8_t)d[2];
-        out->power_state = d[3] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        out->power_state = d[3] ? ((d[3] == 2u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                : OCTANS_PWR_DISCHARGING;
         out->valid = 1;
         return 1;
     }
@@ -1677,7 +1678,9 @@ int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_readi
         return 1;
     }
     out->battery_percent = (int8_t)d[13];
-    out->power_state = d[12] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    /* charge_flag: 1 = charging, 2 = full (hardware LED green, captured 2027-01-01), 0 = discharging. */
+    out->power_state = d[12] ? ((d[12] == 2u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                             : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
     if (out_dev_id) {
         size_t k = 0;
