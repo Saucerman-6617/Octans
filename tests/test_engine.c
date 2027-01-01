@@ -17722,8 +17722,10 @@ static void vk_matrix_verify(const octans_merge_state_t *m, const vk_matrix_stat
     ASSERT_EQ_INT(0, _wcsicmp(v[0].name, L"VK M3 Lite"));
 }
 
-/* Exhaustive 6-state matrix and all 30 directed state transitions for VK M3 Lite:
- * 2.4G / Wired / Bluetooth x cable unplugged / plugged. */
+/* Exhaustive 6-state matrix and all 36 directed state transitions for VK M3 Lite:
+ * 2.4G / Wired / Bluetooth x cable unplugged / plugged.
+ * Hardware rule verified on a real VK M3 Lite: plugging USB while in BT mode always
+ * exits BT and connects 2.4G if the receiver is present, otherwise Wired. */
 static void test_v2137_vk_m3_lite_mode_matrix(void) {
     vk_matrix_state_t st[6];
     memset(st, 0, sizeof(st));
@@ -17741,9 +17743,10 @@ static void test_v2137_vk_m3_lite_mode_matrix(void) {
     /* 4: Bluetooth, unplugged */
     st[4].r[0] = vk_matrix_bt(100); st[4].n = 1;
     st[4].expect_count = 1; st[4].conn = OCTANS_CONN_BLUETOOTH; st[4].pct = 100; st[4].pwr = OCTANS_PWR_DISCHARGING;
-    /* 5: Bluetooth, plugged (must stay Bluetooth, take Charging/Full from cable, level from BT) */
-    st[5].r[0] = vk_matrix_bt(100); st[5].r[1] = vk_matrix_wired(100, 1); st[5].n = 2;
-    st[5].expect_count = 1; st[5].conn = OCTANS_CONN_BLUETOOTH; st[5].pct = 100; st[5].pwr = OCTANS_PWR_CHARGING;
+    /* 5: Bluetooth switch + cable plugged WITH 2.4G receiver present: hardware exits BT and
+     *    switches to 2.4G, so the effective source set is 2.4G + wired charging (no BT). */
+    st[5].r[0] = vk_matrix_24(96, 0); st[5].r[1] = vk_matrix_wired(100, 1); st[5].n = 2;
+    st[5].expect_count = 1; st[5].conn = OCTANS_CONN_DONGLE_24G; st[5].pct = 96; st[5].pwr = OCTANS_PWR_CHARGING;
 
     /* 1. Fresh start in every state. */
     for (int s = 0; s < 6; ++s) {
@@ -17780,22 +17783,39 @@ static void test_v2137_vk_m3_lite_mode_matrix(void) {
         octans_proto_reading_t c[2] = {vk_matrix_bt(100), vk_matrix_wired(100, 2)};
         octans_merge_init(&m);
         octans_merge_apply(&m, c, 2, 1000ULL);
-        w.conn = OCTANS_CONN_BLUETOOTH;
+        /* BT + cable without receiver: hardware exits BT to Wired; transient BT must not win. */
+        w.conn = OCTANS_CONN_WIRED;
+        vk_matrix_verify(&m, &w, __LINE__);
+
+        octans_proto_reading_t d[3] = {vk_matrix_bt(100), vk_matrix_24(100, 0), vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, d, 3, 1000ULL);
+        /* BT + cable with receiver: hardware exits BT to 2.4G Full. */
+        w.conn = OCTANS_CONN_DONGLE_24G;
         vk_matrix_verify(&m, &w, __LINE__);
     }
-    /* 4. Stale-online 2.4G receiver during BT + cable plug: BT must still be the label/level. */
+    /* 4. Plugging cable while in BT mode: transient BT reading must not stick. With receiver
+     *    present -> 2.4G charging; without receiver -> Wired charging (all input orders). */
     {
         for (int order = 0; order < 3; ++order) {
             octans_proto_reading_t z[3] = {vk_matrix_24(98, 0), vk_matrix_bt(100), vk_matrix_wired(100, 1)};
             octans_proto_reading_t q[3];
-            /* rotate input order */
             for (int k = 0; k < 3; ++k) q[k] = z[(k + order) % 3];
             octans_merge_state_t m;
             octans_merge_init(&m);
-            /* start from 2.4G unplugged card, then enter BT+cable with stale receiver frame */
-            octans_merge_apply(&m, &z[0], 1, 1000ULL);
+            octans_merge_apply(&m, &z[1], 1, 1000ULL); /* start in BT unplugged */
             octans_merge_apply(&m, q, 3, 16000ULL);
-            vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_BLUETOOTH, .pct=100, .pwr=OCTANS_PWR_CHARGING};
+            vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_DONGLE_24G, .pct=98, .pwr=OCTANS_PWR_CHARGING};
+            vk_matrix_verify(&m, &w, __LINE__);
+        }
+        for (int order = 0; order < 2; ++order) {
+            octans_proto_reading_t z[2] = {vk_matrix_bt(100), vk_matrix_wired(100, 1)};
+            octans_proto_reading_t q[2] = {z[order], z[order ^ 1]};
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, &z[0], 1, 1000ULL);
+            octans_merge_apply(&m, q, 2, 16000ULL);
+            vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_WIRED, .pct=100, .pwr=OCTANS_PWR_CHARGING};
             vk_matrix_verify(&m, &w, __LINE__);
         }
     }

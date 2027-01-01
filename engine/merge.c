@@ -635,7 +635,6 @@ static void apply_readings(octans_merge_state_t *m,
     octans_conn_kind_t live_wireless_conn[OCTANS_MAX_DEVICES];
     const octans_proto_reading_t *paired_radio[OCTANS_MAX_DEVICES] = {0};
     const octans_proto_reading_t *vk_live_radio[OCTANS_MAX_DEVICES] = {0};
-    const octans_proto_reading_t *vk_live_bt[OCTANS_MAX_DEVICES] = {0};
     memset(updated_this_tick, 0, sizeof(updated_this_tick));
     memset(best_prio_this_tick, 0, sizeof(best_prio_this_tick));
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) live_wireless_conn[i] = OCTANS_CONN_UNKNOWN;
@@ -815,16 +814,11 @@ static void apply_readings(octans_merge_state_t *m,
         s->last_seen_ms = now_ms;
 
         if (r->valid && !r->cached_reading && r->battery_percent >= 0 &&
-            !r->asleep && !r->offline) {
-            if (readings[i].vid == 0x249Au && readings[i].pid == 0x5C2Fu &&
-                readings[i].conn == OCTANS_CONN_DONGLE_24G) {
-                /* VK M3 Lite: keep the live 2.4G gauge alongside the wired charging reading. */
-                vk_live_radio[idx] = &readings[i];
-            }
-            if (vk_m3_lite_bt_reading(&readings[i])) {
-                /* VK M3 Lite: keep the live BT reading alongside a wired charging reading. */
-                vk_live_bt[idx] = &readings[i];
-            }
+            !r->asleep && !r->offline &&
+            readings[i].vid == 0x249Au && readings[i].pid == 0x5C2Fu &&
+            readings[i].conn == OCTANS_CONN_DONGLE_24G) {
+            /* VK M3 Lite: keep the live 2.4G gauge alongside the wired charging reading. */
+            vk_live_radio[idx] = &readings[i];
         }
 
         if (vgn_conn != OCTANS_CONN_UNKNOWN && vgn_radio_online) {
@@ -989,25 +983,24 @@ static void apply_readings(octans_merge_state_t *m,
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (m->slots[i].in_use && updated_this_tick[i] &&
             m->slots[i].view.conn == OCTANS_CONN_WIRED &&
-            (live_wireless_conn[i] != OCTANS_CONN_UNKNOWN || paired_radio[i] || vk_live_bt[i])) {
+            (live_wireless_conn[i] != OCTANS_CONN_UNKNOWN || paired_radio[i])) {
             octans_device_slot_t *s = &m->slots[i];
             /* VK M3 Lite wired charging collection can pin its level at 100 % early in CV;
-             * while the wireless link is live its gauge is the real percentage. Keep wired's
-             * power_state (Charging / Full) but prefer live BT, then live 2.4G, for the level
-             * and the connection label (BT > 2.4G so a stale receiver cannot hijack it). */
-            if (s->view.vid == 0x248Au && s->view.pid == 0x5D2Eu) {
-                const octans_proto_reading_t *wireless = vk_live_bt[i] ? vk_live_bt[i] : vk_live_radio[i];
-                if (wireless && wireless->battery_percent >= 0) {
-                    s->view.battery_percent = wireless->battery_percent;
-                    s->view.is_low_battery = wireless->battery_percent <= 10 ? 1u : 0u;
-                    s->view.is_estimated = wireless->is_estimated;
-                    s->view.cached_reading = 0;
-                    s->view.updated_ms = now_ms;
-                }
+             * while the 2.4G link is live its gauge is the real percentage. Keep wired's
+             * power_state (Charging / Full) but take the current level and label from 2.4G.
+             * Hardware behavior (verified): plugging USB while in BT mode always exits BT —
+             * with the 2.4G receiver present it switches to 2.4G, otherwise to Wired. So a
+             * transient BT reading must not override a wired/2.4G charging state. */
+            if (s->view.vid == 0x248Au && s->view.pid == 0x5D2Eu && vk_live_radio[i] &&
+                vk_live_radio[i]->battery_percent >= 0) {
+                s->view.battery_percent = vk_live_radio[i]->battery_percent;
+                s->view.is_low_battery = vk_live_radio[i]->battery_percent <= 10 ? 1u : 0u;
+                s->view.is_estimated = vk_live_radio[i]->is_estimated;
+                s->view.cached_reading = 0;
+                s->view.updated_ms = now_ms;
             }
-            s->view.conn = vk_live_bt[i] ? OCTANS_CONN_BLUETOOTH
-                         : (live_wireless_conn[i] != OCTANS_CONN_UNKNOWN
-                            ? live_wireless_conn[i] : paired_radio[i]->conn);
+            s->view.conn = live_wireless_conn[i] != OCTANS_CONN_UNKNOWN
+                         ? live_wireless_conn[i] : paired_radio[i]->conn;
             /* The USB battery wins, but the next scan must recognize the
              * receiver even if the cable was enumerated first and removed. */
             if (paired_radio[i]) {
