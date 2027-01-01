@@ -17599,6 +17599,32 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
     ASSERT_EQ_INT(100, v[0].battery_percent);
     ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
+    /* 6j. Switch from 2.4G to Bluetooth: the old receiver goes silent (d[14]=0) and the
+     *     Windows BT reading ("VK M3 lite", bt:...) must reuse the same card and flip it to BT. */
+    octans_proto_reading_t btr;
+    octans_reading_init(&btr);
+    strcpy(btr.stable_id, "bt:d102d1b9d225");
+    wcscpy(btr.brand, L"Bluetooth");
+    wcscpy(btr.name, L"VK M3 lite");
+    btr.kind = OCTANS_DEV_OTHER;
+    btr.conn = OCTANS_CONN_BLUETOOTH;
+    btr.power_state = OCTANS_PWR_DISCHARGING;
+    btr.battery_percent = 100;
+    btr.valid = 1;
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_init(&merge);
+        octans_merge_apply(&merge, &vk[0], 1, 1000ULL); /* active 2.4G card */
+        octans_proto_reading_t sw[2];
+        sw[order] = sleepw;
+        sw[order ^ 1] = btr;
+        octans_merge_apply(&merge, sw, 2, 16000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+        ASSERT_EQ_INT(100, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+        ASSERT_EQ_INT(0, _wcsicmp(v[0].name, L"VK M3 lite"));
+    }
 }
 
 int main(void) {
