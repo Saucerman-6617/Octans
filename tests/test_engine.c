@@ -4603,6 +4603,9 @@ static void test_v1210_bt_live_and_kind(void) {
     ASSERT_EQ_INT(OCTANS_DEV_SPEAKER, octans_bt_infer_kind(L"Generic Audio", 0x240414u, 0, 1));
     ASSERT_EQ_INT(OCTANS_DEV_HEADSET, octans_bt_infer_kind(L"Generic Audio", 0u, 0, 1));
     ASSERT_EQ_INT(OCTANS_DEV_OTHER,   octans_bt_infer_kind(L"Unknown BLE Sensor", 0u, 0, 0));
+    /* Valkyrie VK M3 Lite BLE name has no "mouse" keyword and no Class of Device. */
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,   octans_bt_infer_kind(L"VK M3 lite", 0u, 0, 0));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,   octans_bt_infer_kind(L"VK M3 Lite", 0u, 0, 0));
 
     /* 7. Pure bt:* slot is pruned promptly on disconnect while 2.4G slot keeps sleeping retention */
     octans_merge_state_t m;
@@ -17647,6 +17650,18 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
         ASSERT_EQ_INT(98, v[0].battery_percent);
         ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
     }
+    /* 6m. Cold start in Bluetooth mode: BT is already recognized as a mouse and uses the
+     *     same canonical card id/alias as 2.4G, so the first UI frame is a mouse card. */
+    octans_proto_reading_t btr_mouse = btr;
+    btr_mouse.kind = OCTANS_DEV_MOUSE;
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, &btr_mouse, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
 }
 
 int main(void) {
