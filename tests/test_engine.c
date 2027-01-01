@@ -17664,6 +17664,143 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
     ASSERT_EQ_INT(0, wcscmp(v[0].name, L"VK M3 Lite"));
 }
 
+static octans_proto_reading_t vk_matrix_24(int pct, int asleep) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.vid = 0x249Au; r.pid = 0x5C2Fu;
+    r.conn = OCTANS_CONN_DONGLE_24G; r.kind = OCTANS_DEV_MOUSE;
+    wcscpy(r.brand, L"Valkyrie"); wcscpy(r.name, L"Wireless-Receiver");
+    strcpy(r.stable_id, "249a:w24"); strcpy(r.source_tag, "fam_12_54");
+    if (asleep) { r.asleep = 1; r.power_state = OCTANS_PWR_SLEEPING; }
+    else { r.valid = 1; r.battery_percent = (int8_t)pct; r.power_state = OCTANS_PWR_DISCHARGING; }
+    return r;
+}
+
+static octans_proto_reading_t vk_matrix_wired(int pct, int cf) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.vid = 0x248Au; r.pid = 0x5D2Eu;
+    r.conn = OCTANS_CONN_WIRED; r.kind = OCTANS_DEV_MOUSE;
+    wcscpy(r.brand, L"Valkyrie"); wcscpy(r.name, L"VK M3 Lite (Wired)");
+    strcpy(r.stable_id, "248a:wired"); strcpy(r.source_tag, "fam_12_54");
+    r.valid = 1; r.battery_percent = (int8_t)pct;
+    r.power_state = (cf == 2) ? OCTANS_PWR_FULL
+                  : ((cf == 1) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+    return r;
+}
+
+static octans_proto_reading_t vk_matrix_bt(int pct) {
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_BLUETOOTH; r.kind = OCTANS_DEV_MOUSE;
+    wcscpy(r.brand, L"Bluetooth"); wcscpy(r.name, L"VK M3 lite");
+    strcpy(r.stable_id, "bt:d102d1b9d225"); strcpy(r.source_tag, "bt_devpkey");
+    r.valid = 1; r.battery_percent = (int8_t)pct; r.power_state = OCTANS_PWR_DISCHARGING;
+    return r;
+}
+
+typedef struct {
+    octans_proto_reading_t r[3];
+    size_t n;
+    int expect_count;
+    octans_conn_kind_t conn;
+    int pct;
+    octans_power_state_t pwr;
+} vk_matrix_state_t;
+
+static void vk_matrix_verify(const octans_merge_state_t *m, const vk_matrix_state_t *want, int line) {
+    octans_device_view_t v[2];
+    int n = octans_merge_export(m, v, 2);
+    if (n != want->expect_count) { printf("line %d count %d != %d\n", line, n, want->expect_count); }
+    ASSERT_EQ_INT(want->expect_count, n);
+    if (n <= 0) return;
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+    ASSERT_EQ_INT((int)want->conn, (int)v[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+    ASSERT_EQ_INT(want->pct, v[0].battery_percent);
+    ASSERT_EQ_INT((int)want->pwr, (int)v[0].power_state);
+    ASSERT_EQ_INT(0, _wcsicmp(v[0].name, L"VK M3 Lite"));
+}
+
+/* Exhaustive 6-state matrix and all 30 directed state transitions for VK M3 Lite:
+ * 2.4G / Wired / Bluetooth x cable unplugged / plugged. */
+static void test_v2137_vk_m3_lite_mode_matrix(void) {
+    vk_matrix_state_t st[6];
+    memset(st, 0, sizeof(st));
+    /* 0: 2.4G, unplugged */
+    st[0].r[0] = vk_matrix_24(97, 0); st[0].n = 1;
+    st[0].expect_count = 1; st[0].conn = OCTANS_CONN_DONGLE_24G; st[0].pct = 97; st[0].pwr = OCTANS_PWR_DISCHARGING;
+    /* 1: 2.4G, plugged (charge cable gives Charging/Full; level must stay the live 2.4G value) */
+    st[1].r[0] = vk_matrix_24(93, 0); st[1].r[1] = vk_matrix_wired(100, 1); st[1].n = 2;
+    st[1].expect_count = 1; st[1].conn = OCTANS_CONN_DONGLE_24G; st[1].pct = 93; st[1].pwr = OCTANS_PWR_CHARGING;
+    /* 2: Wired, plugged */
+    st[2].r[0] = vk_matrix_wired(100, 1); st[2].n = 1;
+    st[2].expect_count = 1; st[2].conn = OCTANS_CONN_WIRED; st[2].pct = 100; st[2].pwr = OCTANS_PWR_CHARGING;
+    /* 3: Wired, unplugged -> no source, card must disappear immediately (no stale sleeping card) */
+    st[3].n = 0; st[3].expect_count = 0;
+    /* 4: Bluetooth, unplugged */
+    st[4].r[0] = vk_matrix_bt(100); st[4].n = 1;
+    st[4].expect_count = 1; st[4].conn = OCTANS_CONN_BLUETOOTH; st[4].pct = 100; st[4].pwr = OCTANS_PWR_DISCHARGING;
+    /* 5: Bluetooth, plugged (must stay Bluetooth, take Charging/Full from cable, level from BT) */
+    st[5].r[0] = vk_matrix_bt(100); st[5].r[1] = vk_matrix_wired(100, 1); st[5].n = 2;
+    st[5].expect_count = 1; st[5].conn = OCTANS_CONN_BLUETOOTH; st[5].pct = 100; st[5].pwr = OCTANS_PWR_CHARGING;
+
+    /* 1. Fresh start in every state. */
+    for (int s = 0; s < 6; ++s) {
+        octans_merge_state_t m;
+        octans_merge_init(&m);
+        octans_merge_apply(&m, st[s].n ? st[s].r : NULL, st[s].n, 1000ULL);
+        vk_matrix_verify(&m, &st[s], __LINE__);
+    }
+    /* 2. All 36 directed transitions (source -> target, including same-state refresh). */
+    for (int a = 0; a < 6; ++a) {
+        for (int b = 0; b < 6; ++b) {
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, st[a].n ? st[a].r : NULL, st[a].n, 1000ULL);
+            octans_merge_apply(&m, st[b].n ? st[b].r : NULL, st[b].n, 16000ULL);
+            vk_matrix_verify(&m, &st[b], __LINE__);
+        }
+    }
+    /* 3. Full charge (wired charge_flag=2) with 2.4G / Wired / Bluetooth. */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t a[2] = {vk_matrix_24(100, 0), vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, a, 2, 1000ULL);
+        vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_DONGLE_24G, .pct=100, .pwr=OCTANS_PWR_FULL};
+        vk_matrix_verify(&m, &w, __LINE__);
+
+        octans_proto_reading_t b[1] = {vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, b, 1, 1000ULL);
+        w.conn = OCTANS_CONN_WIRED;
+        vk_matrix_verify(&m, &w, __LINE__);
+
+        octans_proto_reading_t c[2] = {vk_matrix_bt(100), vk_matrix_wired(100, 2)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, c, 2, 1000ULL);
+        w.conn = OCTANS_CONN_BLUETOOTH;
+        vk_matrix_verify(&m, &w, __LINE__);
+    }
+    /* 4. Stale-online 2.4G receiver during BT + cable plug: BT must still be the label/level. */
+    {
+        for (int order = 0; order < 3; ++order) {
+            octans_proto_reading_t z[3] = {vk_matrix_24(98, 0), vk_matrix_bt(100), vk_matrix_wired(100, 1)};
+            octans_proto_reading_t q[3];
+            /* rotate input order */
+            for (int k = 0; k < 3; ++k) q[k] = z[(k + order) % 3];
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            /* start from 2.4G unplugged card, then enter BT+cable with stale receiver frame */
+            octans_merge_apply(&m, &z[0], 1, 1000ULL);
+            octans_merge_apply(&m, q, 3, 16000ULL);
+            vk_matrix_state_t w = {.expect_count=1, .conn=OCTANS_CONN_BLUETOOTH, .pct=100, .pwr=OCTANS_PWR_CHARGING};
+            vk_matrix_verify(&m, &w, __LINE__);
+        }
+    }
+}
+
 int main(void) {
     test_hyperx_wireless_receivers();
     test_rose_budsfeel();
@@ -17838,6 +17975,7 @@ int main(void) {
     test_round_20261224_fixes_and_adaptations();
     test_round_20261225_driver_adaptations();
     test_v2137_vk_m3_lite_24g_telemetry();
+    test_v2137_vk_m3_lite_mode_matrix();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
