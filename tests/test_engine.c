@@ -17625,6 +17625,28 @@ static void test_v2137_vk_m3_lite_24g_telemetry(void) {
         ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
         ASSERT_EQ_INT(0, _wcsicmp(v[0].name, L"VK M3 lite"));
     }
+    /* 6k. Receiver still reports its stale online frame for a while after switching:
+     *     while Windows BT is live too, the BT reading must win immediately. */
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_init(&merge);
+        octans_merge_apply(&merge, &vk[0], 1, 1000ULL); /* active 2.4G card */
+        octans_proto_reading_t both[2];
+        both[order] = vk[0];   /* stale-online 2.4G 98 % reading */
+        both[order ^ 1] = btr; /* live Windows BT 100 % */
+        octans_merge_apply(&merge, both, 2, 11000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+        ASSERT_EQ_INT(100, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+        /* 6l. Switch back to 2.4G: Windows BT reading disappears, same card returns to 2.4G. */
+        octans_merge_apply(&merge, &vk[0], 1, 26000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&merge, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:249a:wirelessreceiver"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+        ASSERT_EQ_INT(98, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+    }
 }
 
 int main(void) {

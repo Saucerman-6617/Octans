@@ -554,6 +554,14 @@ static int alloc_slot(octans_merge_state_t *m, int is_background_reading) {
     return (int)oldest;
 }
 
+static int vk_m3_lite_bt_reading(const octans_proto_reading_t *r) {
+    if (!r || !r->valid || r->conn != OCTANS_CONN_BLUETOOTH || r->asleep || r->offline) return 0;
+    char tok[12][24];
+    char core[48];
+    extract_core_model_tokens(r->name, tok, core, sizeof(core));
+    return strcmp(core, "vkm3lite") == 0;
+}
+
 static int reading_priority(const octans_proto_reading_t *r) {
     int p = 0;
     /* Fresh mouse data beats a cached charging sample from the other bus. */
@@ -564,6 +572,12 @@ static int reading_priority(const octans_proto_reading_t *r) {
     if (r->power_state == OCTANS_PWR_CHARGING || r->power_state == OCTANS_PWR_FULL) p += 40;
     if (r->conn == OCTANS_CONN_WIRED) p += 20;
     if (!r->is_estimated) p += 5;
+    /* VK M3 Lite switches between 2.4G and BT with a physical selector; the 2.4G
+     * receiver keeps its last online flag for a while after the mouse leaves, while
+     * the Windows BT link is only present while BT is actually connected. Let the
+     * live BT reading flip the shared card immediately instead of waiting for the
+     * receiver's stale-online timeout. Stays below wired+charging (195). */
+    if (vk_m3_lite_bt_reading(r)) p += 40;
     return p;
 }
 
