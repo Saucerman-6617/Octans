@@ -703,6 +703,17 @@ static void apply_readings(octans_merge_state_t *m,
             wcscpy(canonical.brand, L"WOB");
             r = &canonical;
             compute_merge_key(r, key, sizeof(key));
+        } else if (r->vid == 0x248Au && r->pid == 0x5D2Eu && r->conn == OCTANS_CONN_WIRED &&
+                   r->kind == OCTANS_DEV_MOUSE &&
+                   (!_wcsicmp(r->name, L"VK M3 Lite (Wired)") || !_wcsicmp(r->name, L"VK M3 Lite"))) {
+            /* VK M3 Lite: the USB charging collection (248A:5D2E, VK M3 Series config.xml M220)
+             * and the 2.4G receiver (249A:5C2F, "Wireless-Receiver") have different VIDs.
+             * Share the receiver's card key so the charging reading merges into the 2.4G card
+             * and keeps its alias/pin id even when only the cable is present. */
+            canonical = *r;
+            wcscpy(canonical.name, L"VK M3 Lite");
+            r = &canonical;
+            strcpy(key, "dev:249a:wirelessreceiver");
         } else if (vgn_conn != OCTANS_CONN_UNKNOWN) {
             canonical = *r;
             canonical.conn = vgn_conn;
