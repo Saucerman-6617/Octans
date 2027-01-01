@@ -17054,7 +17054,376 @@ static void test_rose_budsfeel(void) {
     }
 }
 
+static void test_mloong_mx302_mode_matrix(void) {
+    octans_proto_reading_t r;
+
+    /* Official MLOONG HUB MX302 v1.0.8 (MX302-1.0.8-590eff0b68342392.device)
+     * GET_BATTERY request: report 0x00 + 55 30 A5 0B 2E 01 01 01 + zero padding. */
+    uint8_t req[65];
+    memset(req, 0xEE, sizeof(req));
+    octans_proto_build_mloong_mx302(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x55, req[1]);
+    ASSERT_EQ_INT(0x30, req[2]);
+    ASSERT_EQ_INT(0xA5, req[3]);
+    ASSERT_EQ_INT(0x0B, req[4]);
+    ASSERT_EQ_INT(0x2E, req[5]);
+    ASSERT_EQ_INT(0x01, req[6]);
+    ASSERT_EQ_INT(0x01, req[7]);
+    ASSERT_EQ_INT(0x01, req[8]);
+    for (int i = 9; i < 65; ++i) ASSERT_EQ_INT(0, req[i]);
+
+    /* Real hardware frames captured from Win32 ReadFile (65 bytes incl. Report ID 0):
+     * byte 2 is 0xA5, byte 3 is a varying sequence (0x71 / 0x72). */
+    uint8_t dis[65] = {0x00, 0xAA, 0x30, 0xA5, 0x71, 0x0A, 0x01, 0x01, 0x01, 0x64, 0x00};
+    uint8_t chg[65] = {0x00, 0xAA, 0x30, 0xA5, 0x72, 0x0A, 0x01, 0x01, 0x01, 0x64, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(0, r.cached_reading);
+    ASSERT_EQ_INT(0, r.asleep);
+    ASSERT_EQ_INT(0, r.offline);
+    /* Parser keeps the raw level/flag pair exactly as reported by hardware. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(chg, sizeof(chg), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(chg, sizeof(chg), VAR_INDEP_MLOONG_MX302, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    /* Mid-charge levels are reported untouched. */
+    uint8_t mid[65] = {0x00, 0xAA, 0x30, 0xA5, 0x72, 0x0A, 0x01, 0x01, 0x01, 85, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(mid, sizeof(mid), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Charge terminated: wired + 100% + charging flag 0 is FULL (blue LED).
+     * The same 100% + flag 0 on the 2.4G receiver is an ordinary full battery. */
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* 64-byte WebHID input report (no leading Windows Report ID) is also accepted. */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis + 1, 64, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* 0% is a valid real empty reading, not unknown. Official plugin clamps 0..100. */
+    dis[9] = 0;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(0, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+    dis[9] = 85;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    dis[9] = 100;
+
+    /* Flag 2 means charge complete / full (blue LED), 100% with no 99% cap. */
+    chg[10] = 2;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(chg, sizeof(chg), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    chg[10] = 1;
+
+    /* Bad / offline / wrong-echo packets must be rejected, never turned into 0%. */
+    uint8_t bad[65];
+    memcpy(bad, dis, sizeof(bad));
+    bad[0] = 0x01; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[1] = 0xAB; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[2] = 0x31; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    /* Header byte 2 and the sequence byte are variable on hardware (A5/71, A5/72). */
+    memcpy(bad, dis, sizeof(bad));
+    bad[3] = 0x5A; bad[4] = 0x0B;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    memcpy(bad, dis, sizeof(bad));
+    bad[5] = 0x0B; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[6] = 2; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, dis, sizeof(bad));
+    bad[9] = 101; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    memcpy(bad, chg, sizeof(bad));
+    bad[10] = 3; ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(bad, sizeof(bad), &r));
+    uint8_t zero[65] = {0};
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(zero, sizeof(zero), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(dis, 63, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_mloong_mx302(dis, 64, &r));
+
+    /* Interface matching: exact official descriptor names, collection and sizes. */
+    octans_hid_info_t h;
+    memset(&h, 0, sizeof(h));
+    h.vid = 0xA8A5u; h.pid = 0x2255u;
+    h.usage_page = 0xFF01u; h.usage = 0x0010u; h.interface_num = 2;
+    h.input_len = 65u; h.output_len = 65u; h.feature_len = 0u;
+    wcscpy(h.manufacturer, L"YJX-CHIP");
+    wcscpy(h.product, L"ML MX302_2.4G");
+    ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h));
+    int hits = 0;
+    const proto_entry_t *hit = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &h)) { ++hits; hit = &g_protocols[i]; }
+    }
+    ASSERT_EQ_INT(1, hits);
+    ASSERT_TRUE(hit != NULL && !strcmp(hit->brand, "MLOONG") && !strcmp(hit->name, "MLOONG MX302"));
+    ASSERT_TRUE(hit != NULL && (hit->flags & PROTO_F_WIRED) == 0);
+
+    /* Wired USB charging collection A8A4:2255 "ML MX302". */
+    h.vid = 0xA8A4u;
+    wcscpy(h.product, L"ML MX302");
+    ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h));
+    hits = 0; hit = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &h)) { ++hits; hit = &g_protocols[i]; }
+    }
+    ASSERT_EQ_INT(1, hits);
+    ASSERT_TRUE(hit != NULL && (hit->flags & PROTO_F_WIRED) != 0);
+    ASSERT_TRUE(hit != NULL && hit->conn == OCTANS_CONN_WIRED);
+
+    /* Official name list variants (spaces/underscore/case) match. */
+    const wchar_t *names[] = {L"MX302", L"ML MX302", L"MX302 2.4G", L"ML MX302 2.4G",
+                              L"ml mx302_2.4g"};
+    for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+        wcscpy(h.product, names[i]);
+        ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h));
+    }
+    /* Same-VID sibling models / wrong collection must not be claimed. */
+    wcscpy(h.product, L"ML MX302 V2");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302 V2 2.4G");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302 PRO");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302X");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    wcscpy(h.product, L"EWEADN X23 Pro");
+    h.vid = 0xA8A5u;
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_FREQ, first_matching_variant_info(&h));
+    h.vid = 0xA8A4u;
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_FREQ, first_matching_variant_info(&h));
+    wcscpy(h.product, L"EWEADN X23SE");
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_FREQ, first_matching_variant_info(&h));
+    wcscpy(h.product, L"ML MX302_2.4G");
+    h.vid = 0xA8A4u;
+    ASSERT_EQ_INT((int)VAR_INDEP_MLOONG_MX302, first_matching_variant_info(&h)); /* product names shared by both IDs per descriptor */
+    h.vid = 0xA8A5u;
+    h.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.interface_num = 2; h.input_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.input_len = 65u; h.output_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.output_len = 65u; h.feature_len = 1u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.feature_len = 0u; h.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.is_bluetooth = 0; h.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    h.is_system_exclusive = 0;
+    ASSERT_TRUE(octans_proto_is_mloong_mx302_v1(&h));
+    /* A persisted Auto2 rule from an earlier broad scan (the MCHOSE G7 fallback
+     * that old builds saved when the bad parser rejected the real 0xA5 reply)
+     * must be rejected for MX302 v1 so the built-in MLOONG row wins. */
+    wchar_t auto_ini[512];
+    octans_broad_format_rule_ini(&h, OCTANS_DEV_MOUSE, "mchose_g7", 1, auto_ini, ARRAYSIZE(auto_ini));
+    octans_user_rule_t auto_rule;
+    memset(&auto_rule, 0, sizeof(auto_rule));
+    ASSERT_EQ_INT(1, (int)octans_user_rules_parse_text(auto_ini, &auto_rule, 1));
+    ASSERT_TRUE(auto_rule.is_auto);
+    ASSERT_TRUE(auto_rule.template_variant == VAR_INDEP_MCHOSE_G7);
+    ASSERT_TRUE(!octans_broad_rule_allowed(&auto_rule, &h, 1, 0));
+    wcscpy(h.product, L"ML MX302 V2");
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_v1(&h));
+    wcscpy(h.product, L"ML MX302_2.4G");
+    h.vid = 0xA8A4u; h.interface_num = 2;
+    wcscpy(h.product, L"ML MX302");
+    ASSERT_TRUE(octans_proto_is_mloong_mx302_v1(&h));
+
+    /* Dual-mode merge: receiver A8A5 + USB charging A8A4 -> one 2.4G card (same key
+     * as the previous 2.4G card dev:a8a5:mlmx30224g so existing pins/scales/styles
+     * survive). While charging the wired gauge is authoritative; the receiver keeps
+     * returning a stale cached percentage (observed 80% while the wired side was full). */
+    octans_proto_reading_t radio, wired;
+    octans_reading_init(&radio);
+    radio.vid = 0xA8A5u; radio.pid = 0x2255u;
+    radio.kind = OCTANS_DEV_MOUSE; radio.conn = OCTANS_CONN_DONGLE_24G;
+    radio.valid = 1; radio.battery_percent = 87; radio.power_state = OCTANS_PWR_DISCHARGING;
+    wcscpy(radio.brand, L"MLOONG"); wcscpy(radio.name, L"MLOONG MX302");
+    strcpy(radio.stable_id, "a8a5:mx302");
+    octans_reading_init(&wired);
+    wired.vid = 0xA8A4u; wired.pid = 0x2255u;
+    wired.kind = OCTANS_DEV_MOUSE; wired.conn = OCTANS_CONN_WIRED;
+    wired.valid = 1; wired.battery_percent = 100; wired.power_state = OCTANS_PWR_CHARGING;
+    wcscpy(wired.brand, L"MLOONG"); wcscpy(wired.name, L"MLOONG MX302");
+    strcpy(wired.stable_id, "a8a4:mx302");
+    octans_proto_reading_t wired_mid = wired;
+    wired_mid.battery_percent = 82;
+
+    octans_merge_state_t m;
+    octans_device_view_t v[2];
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2] = {reverse ? wired_mid : radio, reverse ? radio : wired_mid};
+        octans_merge_apply(&m, pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+        ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+        ASSERT_EQ_INT(82, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+        ASSERT_EQ_INT(0, wcscmp(v[0].name, L"MLOONG MX302"));
+        ASSERT_EQ_INT(0, wcscmp(v[0].brand, L"MLOONG"));
+    }
+
+    /* Wired-only cold start keeps the same card key/name and reports the wired
+     * 100% raw frame (charging flag stays set while USB power is present). */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &wired, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    octans_merge_apply(&m, &radio, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(87, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+
+    /* Receiver-only cold start and 2.4G re-plug after wired-only. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &radio, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(87, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+
+    /* Wired reply is authoritative while the cable is attached: a 100% radio sample
+     * never overrides it, and the stale receiver 87%/80% is not shown. */
+    octans_proto_reading_t radio_full = radio;
+    radio_full.battery_percent = 80;
+    octans_proto_reading_t sat_pair[2] = {radio_full, wired};
+    octans_merge_apply(&m, sat_pair, 2, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    octans_merge_apply(&m, sat_pair, 2, 32000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+
+    /* Cold start with both receiver and wired cable already at 100%/charging: one
+     * 2.4G card showing the wired 100% (this is the blue-LED case reported by the user). */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, sat_pair, 2, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+
+    /* Wired-only charge: below 100% keeps the reported level; reaching 100% follows
+     * the wired raw frame without being dragged back to a stale wireless value. */
+    octans_merge_init(&m);
+    octans_proto_reading_t wired_low = wired;
+    wired_low.battery_percent = 85;
+    octans_merge_apply(&m, &wired_low, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(85, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+    octans_merge_apply(&m, &wired, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)v[0].power_state);
+
+    /* Explicit full flag from the parser stays FULL at 100%. */
+    octans_proto_reading_t wired_full = wired;
+    wired_full.power_state = OCTANS_PWR_FULL;
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &wired_full, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)v[0].power_state);
+
+    /* Bluetooth mode: Windows reports BLE name "ML MX302_BT" (cod=0 -> generic Other).
+     * Engine maps it to MOUSE/MLOONG/MX302, and merge shares the canonical 2.4G key.
+     * While the dongle stays plugged it keeps returning a cached receiver sample (and
+     * old charging state); the live BT link must win and remain one card. */
+    const wchar_t *bt_names[] = {L"ML MX302_BT", L"ML MX302 BT", L"ml mx302_bt", L"MX302_BT"};
+    for (size_t i = 0; i < ARRAYSIZE(bt_names); ++i)
+        ASSERT_TRUE(octans_proto_is_mloong_mx302_bt_name(bt_names[i]));
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_bt_name(L"ML MX302 V2_BT"));
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_bt_name(L"ML MX302 PRO_BT"));
+    ASSERT_TRUE(!octans_proto_is_mloong_mx302_bt_name(L"ML MX302"));
+
+    octans_proto_reading_t bt;
+    octans_reading_init(&bt);
+    bt.kind = OCTANS_DEV_MOUSE; bt.conn = OCTANS_CONN_BLUETOOTH;
+    bt.valid = 1; bt.battery_percent = 100; bt.power_state = OCTANS_PWR_DISCHARGING;
+    wcscpy(bt.brand, L"MLOONG"); wcscpy(bt.name, L"MLOONG MX302");
+    strcpy(bt.stable_id, "bt:aa1122334455");
+
+    const int orders[3][3] = {{0, 1, 2}, {2, 0, 1}, {1, 2, 0}};
+    for (int o = 0; o < 3; ++o) {
+        octans_proto_reading_t src[3] = {radio, wired, bt};
+        octans_proto_reading_t trio[3] = {src[orders[o][0]], src[orders[o][1]], src[orders[o][2]]};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, trio, 3, 1000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+        ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+        ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+        ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+        ASSERT_EQ_INT(100, v[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+        ASSERT_EQ_INT(0, wcscmp(v[0].name, L"MLOONG MX302"));
+        ASSERT_EQ_INT(0, wcscmp(v[0].brand, L"MLOONG"));
+    }
+
+    /* BT drops while the 2.4G dongle is still present: same card returns to 2.4G live data. */
+    octans_merge_apply(&m, &radio, 1, 16000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)v[0].conn);
+    ASSERT_EQ_INT(87, v[0].battery_percent);
+    ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)v[0].power_state);
+
+    /* BT-only cold start uses the same canonical key; disconnecting BT with no receiver
+     * present drops the card promptly instead of keeping a 5-minute sleeping ghost. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &bt, 1, 1000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, v, 2));
+    ASSERT_EQ_INT(0, strcmp(v[0].id, "dev:a8a5:mlmx30224g"));
+    ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)v[0].conn);
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)v[0].kind);
+    ASSERT_EQ_INT(100, v[0].battery_percent);
+    octans_merge_apply(&m, &bt, 0, 16000ULL);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, v, 2));
+}
+
 int main(void) {
+    test_mloong_mx302_mode_matrix();
     test_hyperx_wireless_receivers();
     test_rose_budsfeel();
     test_rapoo_nordic_routes();
