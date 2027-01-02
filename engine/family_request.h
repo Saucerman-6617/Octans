@@ -431,6 +431,8 @@ void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]);
 int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mloong_mx302(uint8_t out65[65]);
 int octans_proto_parse_mloong_mx302(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_mloong_mx302_status(uint8_t out65[65]);
+int octans_proto_parse_mloong_mx302_status(const uint8_t *buf, size_t len, int *out_status);
 int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out);
 void octans_proto_build_vgn_yjx(uint8_t command, uint8_t out65[65]);
 int octans_proto_parse_vgn_yjx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
