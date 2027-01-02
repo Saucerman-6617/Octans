@@ -668,6 +668,15 @@ static void apply_readings(octans_merge_state_t *m,
             if ((role < 0 && (paired & (1u << -role))) != pass) continue;
         }
         if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
+        /* VK M3 Lite receiver 249A:5C2F reports d[14]=0 (parsed as asleep) whenever the
+         * mouse is not live on its 2.4G link: wired switch with or without USB cable,
+         * Bluetooth mode, or powered off. Treat that as a link-unavailable sample, not
+         * a real 2.4G battery/mode reading. If a live wired/BT/2.4G source exists in
+         * this scan it already wins; if none exists, skip the asleep sample so the
+         * shared slot is pruned immediately instead of leaving a stale 100% / Sleeping
+         * "2.4G" card after leaving 2.4G or unplugging the cable in wired mode. */
+        if (r->asleep && r->vid == 0x249Au && r->pid == 0x5C2Fu &&
+            r->conn == OCTANS_CONN_DONGLE_24G) continue;
 
         const octans_proto_reading_t *identity = NULL;
         if (ambiguous_cable(m, r, readings, count, &identity)) continue;
