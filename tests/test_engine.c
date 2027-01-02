@@ -17821,6 +17821,116 @@ static void test_v2137_vk_m3_lite_mode_matrix(void) {
     }
 }
 
+/* Full VK M3 Lite physical switch matrix: 3 switch positions (2.4G / Wired / Bluetooth)
+ * x USB cable (unplugged / plugged) x 2.4G receiver (unplugged / plugged) = 12 states.
+ * Hardware facts:
+ * - 2.4G receiver 249A:5C2F stays enumerated while plugged and reports d[14]=0 (asleep)
+ *   whenever the mouse is not live on 2.4G (wired mode either cable state, Bluetooth,
+ *   or powered off).
+ * - Wired cable 248A:5D2E provides live charging/data only when plugged; it is the
+ *   authoritative reading when the switch is in Wired position (receiver asleep).
+ * - Plugging USB while switch is in Bluetooth mode exits BT: receiver present -> 2.4G
+ *   wireless + charging, receiver absent -> Wired charging. */
+static void test_v2137_vk_m3_lite_twelve_state_matrix(void) {
+    vk_matrix_state_t st[12];
+    memset(st, 0, sizeof(st));
+    /* 0: 2.4G switch, cable unplugged, receiver plugged -> live 2.4G */
+    st[0].r[0] = vk_matrix_24(97, 0); st[0].n = 1;
+    st[0].expect_count = 1; st[0].conn = OCTANS_CONN_DONGLE_24G; st[0].pct = 97; st[0].pwr = OCTANS_PWR_DISCHARGING;
+    /* 1: 2.4G switch, cable unplugged, receiver unplugged -> no source, no card */
+    st[1].n = 0; st[1].expect_count = 0;
+    /* 2: 2.4G switch, cable plugged, receiver plugged -> live 2.4G gauge + charging state */
+    st[2].r[0] = vk_matrix_24(93, 0); st[2].r[1] = vk_matrix_wired(100, 1); st[2].n = 2;
+    st[2].expect_count = 1; st[2].conn = OCTANS_CONN_DONGLE_24G; st[2].pct = 93; st[2].pwr = OCTANS_PWR_CHARGING;
+    /* 3: 2.4G switch, cable plugged, receiver unplugged -> wired collection only */
+    st[3].r[0] = vk_matrix_wired(100, 1); st[3].n = 1;
+    st[3].expect_count = 1; st[3].conn = OCTANS_CONN_WIRED; st[3].pct = 100; st[3].pwr = OCTANS_PWR_CHARGING;
+    /* 4: Wired switch, cable unplugged, receiver plugged -> receiver only reports asleep;
+     *    no active link, card must disappear (never a stale "2.4G Sleeping 97%" ghost). */
+    st[4].r[0] = vk_matrix_24(0, 1); st[4].n = 1; st[4].expect_count = 0;
+    /* 5: Wired switch, cable unplugged, receiver unplugged -> no source, no card */
+    st[5].n = 0; st[5].expect_count = 0;
+    /* 6: Wired switch, cable plugged, receiver plugged -> wired charging is authoritative,
+     *    receiver asleep frame must not turn the card into 2.4G or keep stale wireless data */
+    st[6].r[0] = vk_matrix_wired(100, 1); st[6].r[1] = vk_matrix_24(0, 1); st[6].n = 2;
+    st[6].expect_count = 1; st[6].conn = OCTANS_CONN_WIRED; st[6].pct = 100; st[6].pwr = OCTANS_PWR_CHARGING;
+    /* 7: Wired switch, cable plugged, receiver unplugged -> wired charging */
+    st[7].r[0] = vk_matrix_wired(100, 1); st[7].n = 1;
+    st[7].expect_count = 1; st[7].conn = OCTANS_CONN_WIRED; st[7].pct = 100; st[7].pwr = OCTANS_PWR_CHARGING;
+    /* 8: Bluetooth switch, cable unplugged, receiver plugged -> BT live, receiver asleep ignored */
+    st[8].r[0] = vk_matrix_bt(64); st[8].r[1] = vk_matrix_24(0, 1); st[8].n = 2;
+    st[8].expect_count = 1; st[8].conn = OCTANS_CONN_BLUETOOTH; st[8].pct = 64; st[8].pwr = OCTANS_PWR_DISCHARGING;
+    /* 9: Bluetooth switch, cable unplugged, receiver unplugged -> BT only */
+    st[9].r[0] = vk_matrix_bt(64); st[9].n = 1;
+    st[9].expect_count = 1; st[9].conn = OCTANS_CONN_BLUETOOTH; st[9].pct = 64; st[9].pwr = OCTANS_PWR_DISCHARGING;
+    /* 10: Bluetooth switch, cable plugged, receiver plugged -> hardware exits BT to 2.4G + charging */
+    st[10].r[0] = vk_matrix_24(96, 0); st[10].r[1] = vk_matrix_wired(100, 1); st[10].n = 2;
+    st[10].expect_count = 1; st[10].conn = OCTANS_CONN_DONGLE_24G; st[10].pct = 96; st[10].pwr = OCTANS_PWR_CHARGING;
+    /* 11: Bluetooth switch, cable plugged, receiver unplugged -> hardware exits BT to wired charging */
+    st[11].r[0] = vk_matrix_wired(100, 1); st[11].n = 1;
+    st[11].expect_count = 1; st[11].conn = OCTANS_CONN_WIRED; st[11].pct = 100; st[11].pwr = OCTANS_PWR_CHARGING;
+
+    /* 1. Cold start in each of the 12 physical states, in both input orders for 2-source states. */
+    for (int s = 0; s < 12; ++s) {
+        if (st[s].n == 2) {
+            for (int order = 0; order < 2; ++order) {
+                octans_proto_reading_t r[2] = {st[s].r[order], st[s].r[order ^ 1]};
+                octans_merge_state_t m;
+                octans_merge_init(&m);
+                octans_merge_apply(&m, r, 2, 1000ULL);
+                vk_matrix_verify(&m, &st[s], __LINE__);
+            }
+        } else {
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, st[s].n ? st[s].r : NULL, st[s].n, 1000ULL);
+            vk_matrix_verify(&m, &st[s], __LINE__);
+        }
+    }
+    /* 2. All 12 x 12 = 144 directed transitions including same-state refresh. */
+    for (int a = 0; a < 12; ++a) {
+        for (int b = 0; b < 12; ++b) {
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_merge_apply(&m, st[a].n ? st[a].r : NULL, st[a].n, 1000ULL);
+            octans_merge_apply(&m, st[b].n ? st[b].r : NULL, st[b].n, 16000ULL);
+            vk_matrix_verify(&m, &st[b], __LINE__);
+        }
+    }
+    /* 3. Wired switch -> unplug cable while receiver remains plugged: the card must vanish
+     *    immediately (not retain the wired 100% as "2.4G Sleeping"). */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t plugged[2] = {vk_matrix_wired(85, 1), vk_matrix_24(0, 1)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, plugged, 2, 1000ULL);
+        octans_proto_reading_t r[1] = {vk_matrix_24(0, 1)};
+        octans_merge_apply(&m, r, 1, 16000ULL);
+        vk_matrix_state_t none = {.expect_count=0};
+        vk_matrix_verify(&m, &none, __LINE__);
+    }
+    /* 4. 2.4G live -> switch to wired with cable still unplugged -> immediate cleanup. */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t live[1] = {vk_matrix_24(97, 0)};
+        octans_proto_reading_t asleep[1] = {vk_matrix_24(0, 1)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, live, 1, 1000ULL);
+        octans_merge_apply(&m, asleep, 1, 16000ULL);
+        vk_matrix_state_t none = {.expect_count=0};
+        vk_matrix_verify(&m, &none, __LINE__);
+    }
+    /* 5. Full-charge wired state with receiver plugged stays Wired Full (flag=2). */
+    {
+        octans_merge_state_t m;
+        octans_proto_reading_t r[2] = {vk_matrix_wired(100, 2), vk_matrix_24(0, 1)};
+        octans_merge_init(&m);
+        octans_merge_apply(&m, r, 2, 1000ULL);
+        vk_matrix_state_t full = {.expect_count=1, .conn=OCTANS_CONN_WIRED, .pct=100, .pwr=OCTANS_PWR_FULL};
+        vk_matrix_verify(&m, &full, __LINE__);
+    }
+}
+
 static void test_mloong_mx302_mode_matrix(void) {
     octans_proto_reading_t r;
 
@@ -18704,6 +18814,7 @@ int main(void) {
     test_round_20261225_driver_adaptations();
     test_v2137_vk_m3_lite_24g_telemetry();
     test_v2137_vk_m3_lite_mode_matrix();
+    test_v2137_vk_m3_lite_twelve_state_matrix();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
