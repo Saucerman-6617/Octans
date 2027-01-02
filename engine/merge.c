@@ -554,6 +554,14 @@ static int alloc_slot(octans_merge_state_t *m, int is_background_reading) {
     return (int)oldest;
 }
 
+static int vk_m3_lite_bt_reading(const octans_proto_reading_t *r) {
+    if (!r || !r->valid || r->conn != OCTANS_CONN_BLUETOOTH || r->asleep || r->offline) return 0;
+    char tok[12][24];
+    char core[48];
+    extract_core_model_tokens(r->name, tok, core, sizeof(core));
+    return strcmp(core, "vkm3lite") == 0;
+}
+
 static int reading_priority(const octans_proto_reading_t *r) {
     int p = 0;
     /* Fresh mouse data beats a cached charging sample from the other bus. */
@@ -564,12 +572,21 @@ static int reading_priority(const octans_proto_reading_t *r) {
     if (r->power_state == OCTANS_PWR_CHARGING || r->power_state == OCTANS_PWR_FULL) p += 40;
     if (r->conn == OCTANS_CONN_WIRED) p += 20;
     if (!r->is_estimated) p += 5;
-    /* MX302 keeps returning a cached receiver sample while the mouse is switched to
-     * Bluetooth (the dongle stays plugged in). The live Windows BT connection is the
-     * active mode, so it must beat both the stale receiver sample and any lingering
-     * wired/charging state. */
+    /* VK M3 Lite switches between 2.4G and BT with a physical selector; the 2.4G
+     * receiver keeps its last online flag for a while after the mouse leaves, while
+     * the Windows BT link is only present while BT is actually connected. Let the
+     * live BT reading flip the shared card immediately instead of waiting for the
+     * receiver's stale-online timeout. Stays below wired+charging (195). */
+    if (vk_m3_lite_bt_reading(r)) p += 40;
+    /* MX302 receiver A8A5:2255 answers GET_BATTERY from its cache while the mouse is
+     * switched OFF, in Bluetooth mode, or charging over the USB cable, but official
+     * GET_MOUSE_STATUS (0xED) reports 0x01 unavailable in all those states (only a
+     * live 2.4G wireless link reports 0x02). The live Windows BT link still gets a
+     * priority boost over any transient receiver sample from before the switch poll
+     * completed; it stays BELOW wired charging (195), so a lingering BLE reading
+     * cannot delay Wired/Charging after the hardware leaves BT. */
     if (r->conn == OCTANS_CONN_BLUETOOTH && r->kind == OCTANS_DEV_MOUSE &&
-        !_wcsicmp(r->name, L"MLOONG MX302") && is_bt_id(r->stable_id)) p += 200;
+        !_wcsicmp(r->name, L"MLOONG MX302") && is_bt_id(r->stable_id)) p += 80;
     return p;
 }
 
@@ -626,6 +643,7 @@ static void apply_readings(octans_merge_state_t *m,
     int best_prio_this_tick[OCTANS_MAX_DEVICES];
     octans_conn_kind_t live_wireless_conn[OCTANS_MAX_DEVICES];
     const octans_proto_reading_t *paired_radio[OCTANS_MAX_DEVICES] = {0};
+    const octans_proto_reading_t *vk_live_radio[OCTANS_MAX_DEVICES] = {0};
     const octans_proto_reading_t *mx302_live_radio[OCTANS_MAX_DEVICES] = {0};
     memset(updated_this_tick, 0, sizeof(updated_this_tick));
     memset(best_prio_this_tick, 0, sizeof(best_prio_this_tick));
@@ -710,6 +728,34 @@ static void apply_readings(octans_merge_state_t *m,
             wcscpy(canonical.brand, L"WOB");
             r = &canonical;
             compute_merge_key(r, key, sizeof(key));
+        } else if (vk_m3_lite_bt_reading(r)) {
+            /* VK M3 Lite BT uses the same canonical card id/alias as its 2.4G receiver
+             * and wired charging collection, including on a cold start in BT mode. */
+            canonical = *r;
+            wcscpy(canonical.name, L"VK M3 Lite");
+            r = &canonical;
+            strcpy(key, "dev:249a:wirelessreceiver");
+        } else if (r->vid == 0x249Au && r->pid == 0x5C2Fu && r->conn == OCTANS_CONN_DONGLE_24G &&
+                   r->kind == OCTANS_DEV_MOUSE &&
+                   (!_wcsicmp(r->name, L"Wireless-Receiver") || !_wcsicmp(r->name, L"VK M3 Lite"))) {
+            /* VK M3 Lite 2.4G receiver reports product "Wireless-Receiver"; normalize to the
+             * model name so cross-protocol dedup can match the Windows BT "VK M3 lite" card
+             * when switching modes, while keeping the receiver's existing alias/pin key. */
+            canonical = *r;
+            wcscpy(canonical.name, L"VK M3 Lite");
+            r = &canonical;
+            strcpy(key, "dev:249a:wirelessreceiver");
+        } else if (r->vid == 0x248Au && r->pid == 0x5D2Eu && r->conn == OCTANS_CONN_WIRED &&
+                   r->kind == OCTANS_DEV_MOUSE &&
+                   (!_wcsicmp(r->name, L"VK M3 Lite (Wired)") || !_wcsicmp(r->name, L"VK M3 Lite"))) {
+            /* VK M3 Lite: the USB charging collection (248A:5D2E, VK M3 Series config.xml M220)
+             * and the 2.4G receiver (249A:5C2F, "Wireless-Receiver") have different VIDs.
+             * Share the receiver's card key so the charging reading merges into the 2.4G card
+             * and keeps its alias/pin id even when only the cable is present. */
+            canonical = *r;
+            wcscpy(canonical.name, L"VK M3 Lite");
+            r = &canonical;
+            strcpy(key, "dev:249a:wirelessreceiver");
         } else if (r->kind == OCTANS_DEV_MOUSE && !_wcsicmp(r->name, L"MLOONG MX302") &&
                    ((r->vid == 0xA8A5u && r->pid == 0x2255u &&
                      r->conn == OCTANS_CONN_DONGLE_24G) ||
@@ -792,6 +838,13 @@ static void apply_readings(octans_merge_state_t *m,
         }
         s->last_seen_ms = now_ms;
 
+        if (r->valid && !r->cached_reading && r->battery_percent >= 0 &&
+            !r->asleep && !r->offline &&
+            readings[i].vid == 0x249Au && readings[i].pid == 0x5C2Fu &&
+            readings[i].conn == OCTANS_CONN_DONGLE_24G) {
+            /* VK M3 Lite: keep the live 2.4G gauge alongside the wired charging reading. */
+            vk_live_radio[idx] = &readings[i];
+        }
         if (r->valid && !r->cached_reading && r->battery_percent >= 0 &&
             !r->asleep && !r->offline &&
             readings[i].vid == 0xA8A5u && readings[i].pid == 0x2255u &&
@@ -967,9 +1020,25 @@ static void apply_readings(octans_merge_state_t *m,
             m->slots[i].view.conn == OCTANS_CONN_WIRED &&
             (live_wireless_conn[i] != OCTANS_CONN_UNKNOWN || paired_radio[i])) {
             octans_device_slot_t *s = &m->slots[i];
-            /* MLOONG MX302: the wired gauge/state stays authoritative while charging
-             * (the receiver keeps returning a stale cached level, e.g. 80% while full);
-             * only adopt the receiver's VID/PID for the unified 2.4G card. */
+            /* VK M3 Lite wired charging collection can pin its level at 100 % early in CV;
+             * while the 2.4G link is live its gauge is the real percentage. Keep wired's
+             * power_state (Charging / Full) but take the current level and label from 2.4G.
+             * Hardware behavior (verified): plugging USB while in BT mode always exits BT —
+             * with the 2.4G receiver present it switches to 2.4G, otherwise to Wired. So a
+             * transient BT reading must not override a wired/2.4G charging state. */
+            if (s->view.vid == 0x248Au && s->view.pid == 0x5D2Eu && vk_live_radio[i] &&
+                vk_live_radio[i]->battery_percent >= 0) {
+                s->view.battery_percent = vk_live_radio[i]->battery_percent;
+                s->view.is_low_battery = vk_live_radio[i]->battery_percent <= 10 ? 1u : 0u;
+                s->view.is_estimated = vk_live_radio[i]->is_estimated;
+                s->view.cached_reading = 0;
+                s->view.updated_ms = now_ms;
+            }
+            /* MLOONG MX302: wired collection A8A4 is the only live data/charge link
+             * whenever USB power is attached (receiver 0xED reports unavailable).
+             * If a truly online receiver sample is present in the same scan (e.g. the
+             * brief plug-in instant before the status poll), adopt its VID/PID for the
+             * canonical card while the wired gauge/state remains authoritative. */
             if (s->view.vid == 0xA8A4u && s->view.pid == 0x2255u && mx302_live_radio[i]) {
                 s->view.vid = mx302_live_radio[i]->vid;
                 s->view.pid = mx302_live_radio[i]->pid;
@@ -1009,6 +1078,17 @@ static void apply_readings(octans_merge_state_t *m,
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!m->slots[i].in_use) continue;
         if (m->slots[i].poll_deferred) continue;
+        int mx302_slot = m->slots[i].view.kind == OCTANS_DEV_MOUSE &&
+            strcmp(m->slots[i].view.id, "dev:a8a5:mlmx30224g") == 0;
+        /* Explicit MX302 receiver link-offline report (0xED status 1): the mouse is
+         * OFF / on Bluetooth / charging over USB. Do not leave an Offline or stale
+         * 100% 2.4G card behind; a live wired/BT reading in the same scan would have
+         * outranked this offline sample and kept the slot out of this branch. */
+        if (mx302_slot && updated_this_tick[i] &&
+            m->slots[i].view.power_state == OCTANS_PWR_OFFLINE) {
+            m->slots[i].in_use = 0;
+            continue;
+        }
         if (!updated_this_tick[i]) {
             octans_device_slot_t *s = &m->slots[i];
             if (s->hold_query) {
@@ -1026,12 +1106,13 @@ static void apply_readings(octans_merge_state_t *m,
             }
             /* Pure Windows Bluetooth slots (bt:*) and drop_when_missing slots are gated by live
              * connection state; drop them promptly on disconnect rather than lingering 5 min.
-             * MX302 shares the canonical 2.4G key while on BT, so recognize its BT sample by
-             * last_stable_id and drop it immediately when the BLE link goes away. */
-            int mx302_bt_only = m->slots[i].view.kind == OCTANS_DEV_MOUSE &&
-                !_wcsicmp(m->slots[i].view.name, L"MLOONG MX302") &&
-                is_bt_id(m->slots[i].last_stable_id);
-            if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) && !mx302_bt_only &&
+             * MX302 shares the canonical 2.4G key across 2.4G/BT/wired, so identify the slot
+             * by canonical key (never by view.name, which the user's alias replaces): any
+             * absent source (BLE disconnect, cable unplug, receiver unplug, explicit 0xED
+             * offline) drops immediately instead of leaving a 5-minute sleeping ghost. */
+            if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) &&
+                strcmp(m->slots[i].view.id, "dev:249a:wirelessreceiver") != 0 &&
+                !mx302_slot &&
                 m->slots[i].last_valid_ms > 0 &&
                 (now_ms - m->slots[i].last_valid_ms) <= OCTANS_ASLEEP_KEEP_MS) {
                 /* Rapoo 2.4G mice (passive Report 0x07 push & Gen-1 0xBA), Razer 2.4G devices,
