@@ -566,10 +566,13 @@ static int reading_priority(const octans_proto_reading_t *r) {
     if (!r->is_estimated) p += 5;
     /* MX302 keeps returning a cached receiver sample while the mouse is switched to
      * Bluetooth (the dongle stays plugged in). The live Windows BT connection is the
-     * active mode, so it must beat both the stale receiver sample and any lingering
-     * wired/charging state. */
+     * active mode, so it must beat the stale receiver sample (+80 -> score 185 vs
+     * receiver max 175), but it must stay BELOW live wired charging (195): hardware
+     * always leaves BT as soon as USB power is attached (to 2.4G when the receiver is
+     * present, otherwise Wired), so a lingering BLE reading must not delay showing
+     * Charging / 2.4G or Wired during that transition. */
     if (r->conn == OCTANS_CONN_BLUETOOTH && r->kind == OCTANS_DEV_MOUSE &&
-        !_wcsicmp(r->name, L"MLOONG MX302") && is_bt_id(r->stable_id)) p += 200;
+        !_wcsicmp(r->name, L"MLOONG MX302") && is_bt_id(r->stable_id)) p += 80;
     return p;
 }
 
@@ -1026,12 +1029,18 @@ static void apply_readings(octans_merge_state_t *m,
             }
             /* Pure Windows Bluetooth slots (bt:*) and drop_when_missing slots are gated by live
              * connection state; drop them promptly on disconnect rather than lingering 5 min.
-             * MX302 shares the canonical 2.4G key while on BT, so recognize its BT sample by
-             * last_stable_id and drop it immediately when the BLE link goes away. */
-            int mx302_bt_only = m->slots[i].view.kind == OCTANS_DEV_MOUSE &&
-                !_wcsicmp(m->slots[i].view.name, L"MLOONG MX302") &&
-                is_bt_id(m->slots[i].last_stable_id);
-            if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) && !mx302_bt_only &&
+             * MX302 shares the canonical 2.4G key across modes, so identify the transient
+             * source by slot id + last_stable_id/conn (never by view.name, which the user's
+             * alias replaces): a BT-only sample drops on BLE disconnect, and a wired-only
+             * sample drops when the cable/USB collection disappears instead of leaving a
+             * 5-minute "Wired - Sleeping" ghost. */
+            int mx302_slot = s->view.kind == OCTANS_DEV_MOUSE &&
+                strcmp(s->view.id, "dev:a8a5:mlmx30224g") == 0;
+            int mx302_bt_only = mx302_slot && is_bt_id(s->last_stable_id);
+            int mx302_wired_only = mx302_slot && s->view.conn == OCTANS_CONN_WIRED;
+            if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) &&
+                strcmp(m->slots[i].view.id, "dev:249a:wirelessreceiver") != 0 &&
+                !mx302_bt_only && !mx302_wired_only &&
                 m->slots[i].last_valid_ms > 0 &&
                 (now_ms - m->slots[i].last_valid_ms) <= OCTANS_ASLEEP_KEEP_MS) {
                 /* Rapoo 2.4G mice (passive Report 0x07 push & Gen-1 0xBA), Razer 2.4G devices,
